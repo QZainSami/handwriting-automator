@@ -755,6 +755,37 @@ def analyze_template_profile(template_path: Path, page_side: str = "left") -> Te
     )
 
 
+def detect_prewritten_lines(template_path: Path, prof: TemplateProfile, max_check: int = 10) -> int:
+    """
+    Scans the top ruled lines of a notebook page photo to detect pre-written handwriting
+    (such as Subject title, Name, Class, Enrollment).
+    Returns the index of the first empty line where new content should begin.
+    """
+    img_bgr = cv2.imread(str(template_path))
+    if img_bgr is None:
+        return 0
+    gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY)
+    h, w = gray.shape[:2]
+
+    # Sample background brightness on lower clean paper
+    clean_sample = gray[int(h * 0.65):int(h * 0.85), prof.left_margin:prof.right_margin]
+    paper_median = float(np.median(clean_sample))
+
+    occupied_count = 0
+    check_limit = min(max_check, len(prof.ruled_lines))
+    for idx in range(check_limit):
+        y_line = prof.ruled_lines[idx]
+        y_top = max(0, y_line - prof.line_spacing + 4)
+        y_bot = min(h, y_line + 4)
+        strip = gray[y_top:y_bot, prof.left_margin:prof.right_margin]
+        # Dark ink pixels significantly darker than background paper
+        ink_pixels = np.sum(strip < (paper_median - 28))
+        if ink_pixels > 450:
+            occupied_count = idx + 1
+
+    return occupied_count
+
+
 def discover_templates(templates_dir: Path) -> tuple:
     """Discovers left and right template photos in data/blank_templates/."""
     valid_exts = {".jpg", ".jpeg", ".png", ".bmp"}
@@ -790,8 +821,12 @@ def parse_args():
                         help="Path for compiled multi-page handwritten PDF")
     parser.add_argument("--r_style", type=str, default="mix", choices=["mix", "print", "hook", "cursive"],
                         help="Lowercase 'r' variation preference (mix, print, hook, cursive)")
-    parser.add_argument("--date", type=str, default="18 / 11 / 2026",
-                        help="Handwritten date string to auto-fill onto notebook Date header")
+    parser.add_argument("--date", type=str, default=None,
+                        help="Handwritten date string to auto-fill onto notebook Date header (default: None/omitted)")
+    parser.add_argument("--cover_template", type=str, default=None,
+                        help="Optional photo for Page 1 with physically pre-written subject heading, name, etc.")
+    parser.add_argument("--start_line_p1", type=int, default=None,
+                        help="0-indexed line number to start writing on Page 1 (e.g. 4 to start on line 4)")
     parser.add_argument("--no_page_numbers", action="store_true",
                         help="Disable handwritten corner page numbering")
     parser.add_argument("--no_optics", action="store_true",
@@ -816,15 +851,35 @@ def main():
 
     left_templates, right_templates = discover_templates(templates_dir)
 
+    # Discover cover template if specified or present in templates_dir
+    cover_template = None
+    if args.cover_template:
+        cp = Path(args.cover_template)
+        if not cp.is_absolute():
+            cp = (SCRIPT_DIR / cp).resolve()
+        if cp.exists():
+            cover_template = cp
+        else:
+            print(f"[Notice] Specified cover template '{args.cover_template}' not found.")
+    else:
+        # Auto-detect any cover template in templates_dir
+        covers = [p for p in templates_dir.glob("*") if any(k in p.name.lower() for k in ["cover", "p1_", "page1", "first_page"])]
+        if covers:
+            cover_template = covers[0]
+
+    date_display = f"'{args.date}' (Auto-filled on printed Date line)" if args.date else "None (Omitted)"
+    cover_display = f"{cover_template.name}" if cover_template else "Standard Blank Template (Line 1)"
+
     print("\n" + "=" * 70)
     print(" Authentic Handwriting Page Renderer (Dual-Page Spiral Notebook)")
     print("=" * 70)
     print(f"Input Document   : {input_path.name}")
     print(f"Left Templates   : {[p.name for p in left_templates]}")
     print(f"Right Templates  : {[p.name for p in right_templates]}")
+    print(f"Cover Page (P1)  : {cover_display}")
     print(f"Lowercase 'r'    : {args.r_style.upper()} (User Variations: print, hook, cursive)")
     print(f"Ink Type         : Authentic Royal Blue Ballpoint Pen (Physical Multiply Blending)")
-    print(f"Date Header      : '{args.date}' (Auto-filled on printed Date line)")
+    print(f"Date Header      : {date_display}")
     print(f"Corner Numbers   : {'Disabled' if args.no_page_numbers else 'Enabled (Page 1, Page 2, ...)'}")
     print(f"Mobile Optics    : {'Disabled' if args.no_optics else 'Enabled (Lens Vignette + Spiral Ambient Shadow)'}")
     print(f"Hand Fatigue     : {'Disabled' if args.no_fatigue else 'Enabled (Progressive Slant & Space Relaxation)'}")
@@ -851,6 +906,19 @@ def main():
         template_profiles[p] = prof
         print(f"  - (RIGHT) {p.name}: {len(prof.ruled_lines)} lines | Spacing: {prof.line_spacing}px | First line: y={prof.ruled_lines[0]}")
 
+    cover_prof = None
+    start_line_p1 = 0
+    if cover_template:
+        print(f"[Cover Page] Initializing custom Page 1 template: {cover_template.name}")
+        cover_prof = analyze_template_profile(cover_template, page_side="left")
+        template_profiles[cover_template] = cover_prof
+        if args.start_line_p1 is not None:
+            start_line_p1 = max(0, args.start_line_p1)
+        else:
+            detected = detect_prewritten_lines(cover_template, cover_prof)
+            start_line_p1 = max(4, detected) if detected > 0 else 4
+        print(f"[Cover Page] Pre-written header detected. Writing starts on Line {start_line_p1 + 1} (line index {start_line_p1}).")
+
     # 4. Initialize Handwriting Engine
     engine = AuthenticHandwritingEngine(glyph_base_dir=GLYPH_DIR, r_mode=args.r_style)
 
@@ -870,16 +938,22 @@ def main():
 
     def switch_page(side: str):
         nonlocal left_idx, right_idx
-        if side == "left":
+        page_num = len(rendered_pages) + 1
+
+        # Use custom cover template exclusively for Page 1 if present
+        if page_num == 1 and cover_template:
+            t_path = cover_template
+            prof = cover_prof
+        elif side == "left":
             t_path = left_templates[left_idx % len(left_templates)]
             left_idx += 1
+            prof = template_profiles[t_path]
         else:
             t_path = right_templates[right_idx % len(right_templates)]
             right_idx += 1
+            prof = template_profiles[t_path]
 
-        prof = template_profiles[t_path]
         page_arr = np.array(Image.open(t_path).convert("RGB"))
-        page_num = len(rendered_pages) + 1
         print(f"\n  >>> [Page {page_num}] Switched to {side.upper()} Notebook Page ({t_path.name})")
 
         # Auto-fill handwritten Date header on printed Date line
@@ -905,7 +979,7 @@ def main():
         return Image.fromarray(page_arr)
 
     current_page_arr, current_prof, current_side = switch_page("left")
-    current_line_idx = 0
+    current_line_idx = start_line_p1 if cover_template else 0
     total_words = 0
     correction_done = False
     total_est_pages = 5
