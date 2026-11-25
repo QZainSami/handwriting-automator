@@ -59,7 +59,7 @@ COMMON_LIGATURE_PAIRS = {
 def find_input_document(requested_path: str = None) -> Path:
     """
     Locates the input document. If requested_path exists, use it.
-    Otherwise, automatically searches input_pdfs/ for assig.txt or any .pdf / .txt file.
+    Otherwise, automatically searches input_pdfs/ for .docx, assig.txt, .pdf, or .txt/.md.
     """
     if requested_path:
         p = Path(requested_path)
@@ -71,56 +71,145 @@ def find_input_document(requested_path: str = None) -> Path:
 
     # Search in input_pdfs/
     if INPUT_DIR.exists():
-        # 1. Prefer assig.txt if present
+        # 1. Prefer Word (.docx) files if present (excluding temporary ~$ lock files)
+        docx_files = sorted([p for p in INPUT_DIR.glob("*.docx") if not p.name.startswith("~$")])
+        if docx_files:
+            print(f"[Auto-Detector] Found Word document: {docx_files[0].name}")
+            return docx_files[0]
+
+        # 2. Prefer assig.txt if present
         assig_txt = INPUT_DIR / "assig.txt"
         if assig_txt.exists():
             print(f"[Auto-Detector] Found competition document: {assig_txt.name}")
             return assig_txt
 
-        # 2. Prefer any PDF
+        # 3. Prefer any PDF
         pdfs = list(INPUT_DIR.glob("*.pdf"))
         if pdfs:
             print(f"[Auto-Detector] Found PDF document: {pdfs[0].name}")
             return pdfs[0]
 
-        # 3. Any text or markdown file
+        # 4. Any text or markdown file
         txts = list(INPUT_DIR.glob("*.txt")) + list(INPUT_DIR.glob("*.md"))
         if txts:
             print(f"[Auto-Detector] Found text document: {txts[0].name}")
             return txts[0]
 
     raise FileNotFoundError(
-        f"No input document found in {INPUT_DIR}. Please place 'assig.txt' or your PDF into {INPUT_DIR}."
+        f"No input document found in {INPUT_DIR}. Please place your .docx, .pdf, or .txt into {INPUT_DIR}."
     )
+
+
+def _normalize_extracted_line(text: str) -> str:
+    """Normalizes quotes, tabs, spacing, and stray space before colons."""
+    text = text.replace("\ufeff", "").replace("Ã¢â‚¬Â¢", "•")
+    text = text.replace("“", "\"").replace("”", "\"").replace("‘", "'").replace("’", "'")
+    text = text.replace("\t", " ")
+    text = " ".join(text.split())
+    text = re.sub(r"\s+:", ":", text)
+    return text.strip()
+
+
+def _extract_docx_lines(doc_path: Path) -> list:
+    """
+    Extracts structured lines from a .docx file using word/document.xml and word/numbering.xml,
+    preserving bulleted lists (•) and ordered lists (1., 2., a., b.).
+    """
+    import zipfile
+    import xml.etree.ElementTree as ET
+
+    W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+    lines = []
+
+    with zipfile.ZipFile(str(doc_path)) as z:
+        abs_map = {}
+        num_map = {}
+        if "word/numbering.xml" in z.namelist():
+            num_xml = ET.fromstring(z.read("word/numbering.xml"))
+            for abs_n in num_xml.findall(W + "abstractNum"):
+                aid = abs_n.attrib.get(W + "abstractNumId")
+                lvl_formats = {}
+                for lvl in abs_n.findall(W + "lvl"):
+                    ilvl = lvl.attrib.get(W + "ilvl", "0")
+                    nf = lvl.find(W + "numFmt")
+                    lvl_formats[ilvl] = nf.attrib.get(W + "val", "bullet") if nf is not None else "bullet"
+                abs_map[aid] = lvl_formats
+
+            for n in num_xml.findall(W + "num"):
+                nid = n.attrib.get(W + "numId")
+                aid_el = n.find(W + "abstractNumId")
+                if aid_el is not None:
+                    num_map[nid] = abs_map.get(aid_el.attrib.get(W + "val"), {})
+
+        doc_xml = ET.fromstring(z.read("word/document.xml"))
+        list_counters = defaultdict(int)
+
+        for p in doc_xml.findall(".//" + W + "body/" + W + "p"):
+            raw_text = "".join(t.text or "" for t in p.findall(".//" + W + "t"))
+            clean = _normalize_extracted_line(raw_text)
+            if not clean:
+                continue
+
+            pPr = p.find(W + "pPr")
+            numPr = pPr.find(W + "numPr") if pPr is not None else None
+            if numPr is not None:
+                nid_el = numPr.find(W + "numId")
+                ilvl_el = numPr.find(W + "ilvl")
+                nid = nid_el.attrib.get(W + "val") if nid_el is not None else None
+                ilvl = ilvl_el.attrib.get(W + "val", "0") if ilvl_el is not None else "0"
+                fmt = num_map.get(nid, {}).get(ilvl, "bullet")
+
+                if fmt == "bullet":
+                    if not clean.startswith("•"):
+                        clean = f"• {clean}"
+                elif fmt == "decimal":
+                    list_counters[(nid, ilvl)] += 1
+                    idx_val = list_counters[(nid, ilvl)]
+                    if not re.match(r"^\d+\.", clean):
+                        clean = f"{idx_val}. {clean}"
+                elif fmt == "lowerLetter":
+                    list_counters[(nid, ilvl)] += 1
+                    idx_val = list_counters[(nid, ilvl)]
+                    letter = chr(ord("a") + (idx_val - 1) % 26)
+                    if not re.match(r"^[a-z]\.", clean):
+                        clean = f"{letter}. {clean}"
+                elif fmt == "upperLetter":
+                    list_counters[(nid, ilvl)] += 1
+                    idx_val = list_counters[(nid, ilvl)]
+                    letter = chr(ord("A") + (idx_val - 1) % 26)
+                    if not re.match(r"^[A-Z]\.", clean):
+                        clean = f"{letter}. {clean}"
+
+            lines.append(clean)
+
+    return lines
 
 
 def extract_content_lines(doc_path: Path) -> list:
     """
-    Extracts text lines from PDF or TXT, cleaning bullet points and unicode formatting.
+    Extracts text lines from DOCX, PDF, or TXT, cleaning bullet points and unicode formatting.
     Returns a list of structured lines/paragraphs.
     """
     lines = []
-    if doc_path.suffix.lower() == ".pdf":
+    suffix = doc_path.suffix.lower()
+    if suffix == ".docx":
+        return _extract_docx_lines(doc_path)
+    elif suffix == ".pdf":
         import fitz  # PyMuPDF
         doc = fitz.open(str(doc_path))
         for page in doc:
             txt = page.get_text("text")
             for raw_line in txt.split("\n"):
-                clean = raw_line.strip()
+                clean = _normalize_extracted_line(raw_line)
                 if clean:
                     lines.append(clean)
     else:
         with open(doc_path, "r", encoding="utf-8", errors="replace") as f:
             content = f.read()
 
-        # Clean common UTF-8 encoding artifacts
-        content = content.replace("\ufeff", "").replace("Ã¢â‚¬Â¢", "â€¢").replace("\r\n", "\n")
-        raw_lines = content.split("\n")
-        for raw_line in raw_lines:
-            clean = raw_line.strip()
-            # Normalize tab separated bullet items
-            clean = clean.replace("\t", " ")
-            clean = " ".join(clean.split())
+        content = content.replace("\r\n", "\n")
+        for raw_line in content.split("\n"):
+            clean = _normalize_extracted_line(raw_line)
             if clean:
                 lines.append(clean)
 
@@ -298,7 +387,7 @@ def draw_page_number(page_arr: np.ndarray, engine, page_num: int, page_side: str
     header_coords = {
         "left_page.jpg": (280, 520, 40),
         "left_page2.jpg": (240, 500, 42),
-        "right_page.jpg": (4700, 580, 44),
+        "right_page.jpg": (4700, 505, 44),
         "right_page2.jpg": (4400, 475, 42),
     }
 
@@ -382,17 +471,19 @@ class AuthenticHandwritingEngine:
             "p": 0.36,
             "q": 0.52,
             "y": 0.42,
-            ",": 0.35
+            ",": 0.58,
+            "/": 0.08
         }
 
         # Elevated punctuation fraction above baseline
         self.high_puncts = {
-            "\"": 0.72,
-            "'": 0.72,
+            "\"": 0.64,
+            "'": 0.64,
             "-": 0.35,
             "–": 0.35,
             "—": 0.35,
-            "=": 0.35
+            "=": 0.35,
+            "•": 0.34
         }
 
         self.punct_map = {
@@ -614,7 +705,9 @@ class AuthenticHandwritingEngine:
             if i > 0:
                 prev_c = char_items[i - 1]["ch"]
                 if prev_c in [".", ",", ":", ";", "!"]:
-                    kern += int(12 * scale_factor)
+                    kern += int(8 * scale_factor)
+                elif prev_c in ["\"", "'", "•"]:
+                    kern += int(4 * scale_factor)
                 elif prev_c in ["f", "t", "r"]:
                     kern -= int(2 * scale_factor)
                 elif (prev_c.lower(), item["ch"].lower()) in COMMON_LIGATURE_PAIRS:
@@ -690,7 +783,7 @@ def analyze_template_profile(template_path: Path, page_side: str = "left") -> Te
     # On Right pages, spiral is on the left side; outer margin is on the right.
     if page_side == "left":
         left_m = int(w * 0.065)  # Matches user handwriting start position (~0.06*w)
-        right_m = int(w * 0.78)  # Natural margin before right-side spiral coils
+        right_m = int(w * 0.835)  # Natural margin clearing right-side spiral holes (~0.90*w)
     else:
         left_m = int(w * 0.17)   # Kept comfortably close to spiral (~0.17*w) while clearing coils & holes
         right_m = int(w * 0.92)
@@ -982,7 +1075,8 @@ def main():
     current_line_idx = start_line_p1 if cover_template else 0
     total_words = 0
     correction_done = False
-    total_est_pages = 5
+    prev_was_heading = False
+    total_est_pages = max(2, len(content_lines) // 10)
 
     for line_idx, line in enumerate(tqdm(content_lines, desc="Writing Document", unit="line")):
         # Calculate natural page fatigue progression
@@ -991,23 +1085,32 @@ def main():
         fatigue_spacing_factor = 1.0 if args.no_fatigue else (1.0 + page_progress * 0.045)
         fatigue_wander_scale = 1.0 if args.no_fatigue else (1.0 + page_progress * 0.30)
 
-        # Check if line is a bullet item or section title
-        is_bullet = line.startswith("•") or line.startswith("-") or line.startswith("*")
-        is_major_heading = bool(re.match(r'^[1-9]\.\s+[A-Za-z]', line)) and len(line) < 60
-        is_named_section = line.strip() in ["Allowed Items", "Disallowed Items", "Tie-Breaker Policy"]
-        is_main_title = (line_idx == 0 and "RULEBOOK" in line.upper())
+        # Check if line is a bullet item, numbered step, part label, or section title
+        stripped = line.strip()
+        is_bullet = stripped.startswith("•") or stripped.startswith("-") or stripped.startswith("*")
+        is_letter_item = bool(re.match(r'^[a-z]\.\s+', stripped))
+        is_part_label = bool(re.match(r'^\([a-zA-Z]\)\s*$', stripped))
+        is_numbered_line = bool(re.match(r'^[1-9]\.\s+[A-Za-z]', stripped))
+        has_inline_colon_body = (":" in stripped and not stripped.endswith(":"))
+        is_major_heading = (
+            (is_numbered_line and len(stripped) < 90 and not has_inline_colon_body)
+            or (bool(re.match(r'^\([a-zA-Z]\)\s+[A-Za-z]', stripped)) and len(stripped) < 90)
+        )
+        is_named_section = stripped in ["Allowed Items", "Disallowed Items", "Tie-Breaker Policy", "Working:", "Examples:"]
+        is_main_title = (line_idx == 0 and len(stripped) < 90 and not stripped.endswith("."))
         is_section_title = is_major_heading or is_named_section
+        is_numbered_step = is_numbered_line and not is_major_heading
 
         # 1. Orphan Section Header Prevention (Keep with Next):
         remaining_lines = current_prof.num_lines - current_line_idx
-        if is_section_title and remaining_lines <= 4 and current_line_idx > 0:
+        if (is_section_title or is_part_label) and remaining_lines <= 5 and current_line_idx > 0:
             rendered_pages.append(finalize_page(current_page_arr, current_side))
             next_side = "right" if current_side == "left" else "left"
             current_page_arr, current_prof, current_side = switch_page(next_side)
             current_line_idx = 0
 
-        # Extra spacing before major section headings
-        if is_section_title and current_line_idx > 0:
+        # Extra spacing before major section headings and part headers (skip if immediately after another heading)
+        if (is_section_title or is_part_label) and current_line_idx > 0 and not prev_was_heading:
             current_line_idx += 1
 
         # Check page overflow before starting new item
@@ -1018,21 +1121,25 @@ def main():
             current_line_idx = 0
 
         # Starting X for this line with Organic Left Margin Drift
-        indent = int(current_prof.line_spacing * 0.45) if is_bullet else 0
-        if is_section_title:
-            indent = int(current_prof.line_spacing * 0.20)
+        if is_bullet or is_letter_item:
+            indent = int(current_prof.line_spacing * 0.45)
+        elif is_numbered_step:
+            indent = int(current_prof.line_spacing * 0.30)
+        elif is_section_title:
+            indent = int(current_prof.line_spacing * 0.15)
+        else:
+            indent = 0
 
         # Human wrist margin drift down the page (±4-8px wander)
         margin_wander = int((math.sin(current_line_idx * 0.38 + len(rendered_pages) * 1.5) * 7.5 + random.uniform(-2.5, 2.5)) * fatigue_wander_scale)
         current_x = current_prof.left_margin + indent + margin_wander
 
-        # 2. Text Hierarchy: Make text after title/colon slightly smaller (~82%)
-        has_colon_label = (":" in line) and (not line.isupper()) and (not is_section_title)
+        # 2. Text Hierarchy: Make explanation text after early title/colon slightly smaller (~82%)
+        colon_pos = stripped.find(":")
+        has_colon_label = (0 < colon_pos < 48) and (colon_pos < len(stripped) - 1) and (not stripped.isupper()) and (not is_section_title)
         is_after_colon = False
 
-        title_start_x = current_x
-        title_end_x = current_x
-        title_line_idx = current_line_idx
+        title_line_spans = {}
 
         words = line.split(" ")
         for w_idx, word in enumerate(words):
@@ -1084,13 +1191,24 @@ def main():
                     # Wrap cleanly to next line
                     current_line_idx += 1
                     if current_line_idx >= current_prof.num_lines:
+                        if is_section_title or is_main_title:
+                            for t_lidx, (tx1, tx2) in title_line_spans.items():
+                                u_y = current_prof.get_line_y(t_lidx, tx1) + int(current_prof.line_spacing * 0.18)
+                                u_slope = current_prof.get_line_slope(t_lidx, tx1)
+                                draw_handwritten_underline(current_page_arr, tx1, tx2, u_y, slope=u_slope)
+                            title_line_spans.clear()
                         rendered_pages.append(finalize_page(current_page_arr, current_side))
                         next_side = "right" if current_side == "left" else "left"
                         current_page_arr, current_prof, current_side = switch_page(next_side)
                         current_line_idx = 0
 
-                    # Wrapped line indent (align under bullet content)
-                    wrap_indent = int(current_prof.line_spacing * 0.70) if is_bullet else 0
+                    # Wrapped line indent (align under bullet / letter / step content)
+                    if is_bullet or is_letter_item:
+                        wrap_indent = int(current_prof.line_spacing * 0.70)
+                    elif is_numbered_step:
+                        wrap_indent = int(current_prof.line_spacing * 0.55)
+                    else:
+                        wrap_indent = 0
                     wrap_wander = int((math.sin(current_line_idx * 0.38 + len(rendered_pages) * 1.5) * 7.5 + random.uniform(-2.5, 2.5)) * fatigue_wander_scale)
                     current_x = current_prof.left_margin + wrap_indent + wrap_wander + random.randint(-2, 2)
 
@@ -1109,8 +1227,13 @@ def main():
             # Physically blend translucent royal blue ink onto notebook paper
             blend_ink_onto_page(current_page_arr, w_img, int(current_x), paste_y)
 
-            # Track end of title words for freehand underline
-            title_end_x = int(current_x + word_w)
+            # Track X span per line for freehand underlines
+            wx1 = int(current_x)
+            wx2 = int(current_x + word_w)
+            if current_line_idx not in title_line_spans:
+                title_line_spans[current_line_idx] = [wx1, wx2]
+            else:
+                title_line_spans[current_line_idx][1] = max(title_line_spans[current_line_idx][1], wx2)
 
             # Advance X with natural, comfortable word spacing (with slight fatigue loosening)
             space_jitter = random.uniform(0.90, 1.25)
@@ -1125,21 +1248,27 @@ def main():
 
         # Freehand ballpoint underlines under major section headers & main document title
         if is_section_title or is_main_title:
-            u_line_y = current_prof.get_line_y(title_line_idx, int(title_start_x))
-            u_y = u_line_y + int(current_prof.line_spacing * 0.18)
-            u_slope = current_prof.get_line_slope(title_line_idx, int(title_start_x))
-            draw_handwritten_underline(current_page_arr, title_start_x, title_end_x, u_y, slope=u_slope)
+            for t_lidx, (tx1, tx2) in title_line_spans.items():
+                u_line_y = current_prof.get_line_y(t_lidx, tx1)
+                u_y = u_line_y + int(current_prof.line_spacing * 0.18)
+                u_slope = current_prof.get_line_slope(t_lidx, tx1)
+                draw_handwritten_underline(current_page_arr, tx1, tx2, u_y, slope=u_slope)
 
         # Move to next line for next paragraph/entry
         current_line_idx += 1
+        prev_was_heading = (is_section_title or is_part_label or is_main_title)
 
     # Append final page
     rendered_pages.append(finalize_page(current_page_arr, current_side))
 
     # 6. Save individual page images and compile multi-page PDF
     print(f"\n[4/4] Compiling {len(rendered_pages)} notebook page(s) into {output_path.name}...")
+    out_dir = output_path.parent
+    page_prefix = "page" if output_path.stem == "final_handwritten" else f"{output_path.stem}_page"
+    for old_png in out_dir.glob(f"{page_prefix}_[0-9][0-9][0-9].png"):
+        old_png.unlink(missing_ok=True)
     for i, page_img in enumerate(rendered_pages):
-        page_png = OUTPUT_DIR / f"page_{i + 1:03d}.png"
+        page_png = out_dir / f"{page_prefix}_{i + 1:03d}.png"
         page_img.save(str(page_png), quality=95)
         print(f"  - Saved Page Image: {page_png.name}")
 
@@ -1152,7 +1281,7 @@ def main():
     print(f"Total Words Written   : {total_words}")
     print(f"Total Pages Generated : {len(rendered_pages)}")
     print(f"Final Compiled PDF    : {output_path}")
-    print(f"Page PNG Outputs      : {OUTPUT_DIR}/page_XXX.png")
+    print(f"Page PNG Outputs      : {out_dir}/{page_prefix}_XXX.png")
     print("=" * 70 + "\n")
 
 
