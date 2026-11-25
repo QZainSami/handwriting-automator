@@ -920,16 +920,16 @@ def parse_args():
                         help="Optional photo for Page 1 with physically pre-written subject heading, name, etc.")
     parser.add_argument("--start_line_p1", type=int, default=None,
                         help="0-indexed line number to start writing on Page 1 (e.g. 4 to start on line 4)")
+    parser.add_argument("--page_numbers", action="store_true",
+                        help="Enable handwritten corner page numbering ('Page 1', 'Page 2', ...; default: disabled)")
     parser.add_argument("--no_page_numbers", action="store_true",
-                        help="Disable handwritten corner page numbering")
+                        help="Legacy flag to explicitly disable corner page numbering (already off by default)")
     parser.add_argument("--no_optics", action="store_true",
                         help="Disable mobile camera lens vignette and spiral contact ambient shadow")
     parser.add_argument("--no_fatigue", action="store_true",
                         help="Disable natural handwriting fatigue progression across pages")
     parser.add_argument("--no_correction", action="store_true",
                         help="Disable authentic human neat strike-through correction")
-    parser.add_argument("--use_diffusion", action="store_true",
-                        help="Use DiffusionPen model instead of authentic personal glyph engine")
     return parser.parse_args()
 
 
@@ -973,7 +973,8 @@ def main():
     print(f"Lowercase 'r'    : {args.r_style.upper()} (User Variations: print, hook, cursive)")
     print(f"Ink Type         : Authentic Royal Blue Ballpoint Pen (Physical Multiply Blending)")
     print(f"Date Header      : {date_display}")
-    print(f"Corner Numbers   : {'Disabled' if args.no_page_numbers else 'Enabled (Page 1, Page 2, ...)'}")
+    corner_numbers_enabled = args.page_numbers and not args.no_page_numbers
+    print(f"Corner Numbers   : {'Enabled (Page 1, Page 2, ...)' if corner_numbers_enabled else 'Disabled (Omitted)'}")
     print(f"Mobile Optics    : {'Disabled' if args.no_optics else 'Enabled (Lens Vignette + Spiral Ambient Shadow)'}")
     print(f"Hand Fatigue     : {'Disabled' if args.no_fatigue else 'Enabled (Progressive Slant & Space Relaxation)'}")
     print(f"Human Correction : {'Disabled' if args.no_correction else 'Enabled (Authentic Ballpoint Strike-Through)'}")
@@ -1014,6 +1015,13 @@ def main():
 
     # 4. Initialize Handwriting Engine
     engine = AuthenticHandwritingEngine(glyph_base_dir=GLYPH_DIR, r_mode=args.r_style)
+    if (len(engine.upper_glyphs) + len(engine.lower_glyphs) + len(engine.digit_glyphs)) == 0:
+        print("\n[Error] No personal handwriting glyphs found in data/user_glyphs/!")
+        print("Before rendering, set up your handwriting library:")
+        print("  1. Generate calibration sheet : python setup_glyphs.py --create_sheet")
+        print("  2. Fill & photo it, then run  : python setup_glyphs.py --extract <photo_path>")
+        print("See README.md for the full step-by-step setup and training guide.")
+        sys.exit(1)
 
     # 5. Dual-Page Writing Loop (Left <-> Right)
     print("\n[3/4] Writing document onto notebook pages (alternating Left <-> Right)...")
@@ -1060,8 +1068,8 @@ def main():
                 d_paste_y = int(jy - d_base)
                 blend_ink_onto_page(page_arr, d_img, jx, d_paste_y)
 
-        # Handwritten corner page numbering
-        if not args.no_page_numbers:
+        # Handwritten corner page numbering (off by default unless --page_numbers is passed)
+        if args.page_numbers and not args.no_page_numbers:
             draw_page_number(page_arr, engine, page_num=page_num, page_side=side, t_name=t_path.name)
 
         return page_arr, prof, side

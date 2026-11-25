@@ -23,7 +23,7 @@ DATASET_DIR = SCRIPT_DIR / "data" / "processed_dataset"
 CACHE_DIR = SCRIPT_DIR / ".cache"
 
 # Set up environment variables
-user_hf = Path("C:/Users/Sami-PC/.cache/huggingface")
+user_hf = Path.home() / ".cache" / "huggingface"
 if (user_hf / "hub" / "models--google--canine-c").exists():
     os.environ["HF_HOME"] = str(user_hf)
 else:

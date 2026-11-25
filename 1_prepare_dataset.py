@@ -29,8 +29,8 @@ CACHE_DIR = SCRIPT_DIR / ".cache"
 CACHE_DIR.mkdir(parents=True, exist_ok=True)
 os.environ["PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION"] = "python"
 
-# If Hugging Face cache exists in user directory, use it so offline loading works instantly
-user_hf = Path("C:/Users/Sami-PC/.cache/huggingface")
+# If Hugging Face cache exists in user home directory, reuse it before overriding HOME
+user_hf = Path.home() / ".cache" / "huggingface"
 if (user_hf / "hub" / "models--microsoft--trocr-large-handwritten").exists():
     os.environ["HF_HOME"] = str(user_hf)
 else:
