@@ -110,16 +110,71 @@ def _normalize_extracted_line(text: str) -> str:
     return text.strip()
 
 
-def _extract_docx_lines(doc_path: Path) -> list:
+def _parse_text_sequence_to_items(raw_lines: list) -> list:
     """
-    Extracts structured lines from a .docx file using word/document.xml and word/numbering.xml,
-    preserving bulleted lists (•) and ordered lists (1., 2., a., b.).
+    Converts raw text lines into structured items ('text' paragraphs or 'diagram' specs)
+    supporting fenced ```tree/graph/table/array blocks, inline [TREE:...], and markdown pipe tables.
+    """
+    items = []
+    i = 0
+    n = len(raw_lines)
+    while i < n:
+        raw = raw_lines[i].strip()
+        if not raw:
+            i += 1
+            continue
+
+        # 1. Fenced diagram block: ```tree / ```graph / ```table / ```array
+        m_fence = re.match(r"^```\s*(tree|graph|table|array)\b", raw, re.IGNORECASE)
+        if m_fence:
+            kind = m_fence.group(1).lower()
+            block = []
+            i += 1
+            while i < n and not raw_lines[i].strip().startswith("```"):
+                block.append(raw_lines[i])
+                i += 1
+            i += 1  # consume closing ```
+            payload = "\n".join(block).strip()
+            if payload:
+                items.append({"type": "diagram", "kind": kind, "data": payload})
+            continue
+
+        # 2. Inline tag: [TREE: ...] / [GRAPH: ...] / [ARRAY: ...]
+        m_tag = re.match(r"^\[(TREE|GRAPH|TABLE|ARRAY):\s*(.+)\]$", raw, re.IGNORECASE)
+        if m_tag:
+            items.append({"type": "diagram", "kind": m_tag.group(1).lower(), "data": m_tag.group(2).strip()})
+            i += 1
+            continue
+
+        # 3. Markdown pipe table block (2+ lines starting with |)
+        if raw.startswith("|") and "|" in raw[1:]:
+            tbl_lines = []
+            j = i
+            while j < n and raw_lines[j].strip().startswith("|"):
+                tbl_lines.append(raw_lines[j].strip())
+                j += 1
+            if len(tbl_lines) >= 2:
+                items.append({"type": "diagram", "kind": "table", "data": "\n".join(tbl_lines)})
+                i = j
+                continue
+
+        clean = _normalize_extracted_line(raw)
+        if clean:
+            items.append({"type": "text", "text": clean})
+        i += 1
+    return items
+
+
+def _extract_docx_items(doc_path: Path) -> list:
+    """
+    Extracts structured document items (paragraphs + embedded Word tables + diagram blocks)
+    in exact document order from a .docx file.
     """
     import zipfile
     import xml.etree.ElementTree as ET
 
     W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
-    lines = []
+    items = []
 
     with zipfile.ZipFile(str(doc_path)) as z:
         abs_map = {}
@@ -142,78 +197,109 @@ def _extract_docx_lines(doc_path: Path) -> list:
                     num_map[nid] = abs_map.get(aid_el.attrib.get(W + "val"), {})
 
         doc_xml = ET.fromstring(z.read("word/document.xml"))
+        body = doc_xml.find(W + "body")
+        if body is None:
+            return items
+
         list_counters = defaultdict(int)
+        pending_lines = []
 
-        for p in doc_xml.findall(".//" + W + "body/" + W + "p"):
-            raw_text = "".join(t.text or "" for t in p.findall(".//" + W + "t"))
-            clean = _normalize_extracted_line(raw_text)
-            if not clean:
-                continue
+        def flush_pending():
+            nonlocal pending_lines
+            if pending_lines:
+                items.extend(_parse_text_sequence_to_items(pending_lines))
+                pending_lines = []
 
-            pPr = p.find(W + "pPr")
-            numPr = pPr.find(W + "numPr") if pPr is not None else None
-            if numPr is not None:
-                nid_el = numPr.find(W + "numId")
-                ilvl_el = numPr.find(W + "ilvl")
-                nid = nid_el.attrib.get(W + "val") if nid_el is not None else None
-                ilvl = ilvl_el.attrib.get(W + "val", "0") if ilvl_el is not None else "0"
-                fmt = num_map.get(nid, {}).get(ilvl, "bullet")
+        for child in list(body):
+            tag = child.tag.split("}")[-1]
+            if tag == "p":
+                raw_text = "".join(t.text or "" for t in child.findall(".//" + W + "t"))
+                clean = _normalize_extracted_line(raw_text)
+                if not clean:
+                    continue
 
-                if fmt == "bullet":
-                    if not clean.startswith("•"):
-                        clean = f"• {clean}"
-                elif fmt == "decimal":
-                    list_counters[(nid, ilvl)] += 1
-                    idx_val = list_counters[(nid, ilvl)]
-                    if not re.match(r"^\d+\.", clean):
-                        clean = f"{idx_val}. {clean}"
-                elif fmt == "lowerLetter":
-                    list_counters[(nid, ilvl)] += 1
-                    idx_val = list_counters[(nid, ilvl)]
-                    letter = chr(ord("a") + (idx_val - 1) % 26)
-                    if not re.match(r"^[a-z]\.", clean):
-                        clean = f"{letter}. {clean}"
-                elif fmt == "upperLetter":
-                    list_counters[(nid, ilvl)] += 1
-                    idx_val = list_counters[(nid, ilvl)]
-                    letter = chr(ord("A") + (idx_val - 1) % 26)
-                    if not re.match(r"^[A-Z]\.", clean):
-                        clean = f"{letter}. {clean}"
+                pPr = child.find(W + "pPr")
+                numPr = pPr.find(W + "numPr") if pPr is not None else None
+                if numPr is not None:
+                    nid_el = numPr.find(W + "numId")
+                    ilvl_el = numPr.find(W + "ilvl")
+                    nid = nid_el.attrib.get(W + "val") if nid_el is not None else None
+                    ilvl = ilvl_el.attrib.get(W + "val", "0") if ilvl_el is not None else "0"
+                    fmt = num_map.get(nid, {}).get(ilvl, "bullet")
 
-            lines.append(clean)
+                    if fmt == "bullet":
+                        if not clean.startswith("•"):
+                            clean = f"• {clean}"
+                    elif fmt == "decimal":
+                        list_counters[(nid, ilvl)] += 1
+                        idx_val = list_counters[(nid, ilvl)]
+                        if not re.match(r"^\d+\.", clean):
+                            clean = f"{idx_val}. {clean}"
+                    elif fmt == "lowerLetter":
+                        list_counters[(nid, ilvl)] += 1
+                        idx_val = list_counters[(nid, ilvl)]
+                        letter = chr(ord("a") + (idx_val - 1) % 26)
+                        if not re.match(r"^[a-z]\.", clean):
+                            clean = f"{letter}. {clean}"
+                    elif fmt == "upperLetter":
+                        list_counters[(nid, ilvl)] += 1
+                        idx_val = list_counters[(nid, ilvl)]
+                        letter = chr(ord("A") + (idx_val - 1) % 26)
+                        if not re.match(r"^[A-Z]\.", clean):
+                            clean = f"{letter}. {clean}"
 
-    return lines
+                pending_lines.append(clean)
+
+            elif tag == "tbl":
+                flush_pending()
+                tbl_rows = []
+                for tr in child.findall(W + "tr"):
+                    row_cells = []
+                    for tc in tr.findall(W + "tc"):
+                        cell_parts = []
+                        for cp in tc.findall(".//" + W + "p"):
+                            txt = _normalize_extracted_line("".join(t.text or "" for t in cp.findall(".//" + W + "t")))
+                            if txt:
+                                cell_parts.append(txt)
+                        row_cells.append(" ".join(cell_parts))
+                    if any(row_cells):
+                        tbl_rows.append(row_cells)
+                if tbl_rows:
+                    items.append({
+                        "type": "diagram",
+                        "kind": "table",
+                        "data": {"headers": tbl_rows[0], "rows": tbl_rows[1:]}
+                    })
+
+        flush_pending()
+
+    return items
+
+
+def extract_document_items(doc_path: Path) -> list:
+    """
+    Extracts structured items ('text' and inline 'diagram') from DOCX, PDF, TXT, or MD.
+    """
+    doc_path = Path(doc_path)
+    suffix = doc_path.suffix.lower()
+    if suffix == ".docx":
+        return _extract_docx_items(doc_path)
+    elif suffix == ".pdf":
+        import fitz  # PyMuPDF
+        raw_lines = []
+        doc = fitz.open(str(doc_path))
+        for page in doc:
+            raw_lines.extend(page.get_text("text").split("\n"))
+        return _parse_text_sequence_to_items(raw_lines)
+    else:
+        with open(doc_path, "r", encoding="utf-8", errors="replace") as f:
+            content = f.read().replace("\r\n", "\n")
+        return _parse_text_sequence_to_items(content.split("\n"))
 
 
 def extract_content_lines(doc_path: Path) -> list:
-    """
-    Extracts text lines from DOCX, PDF, or TXT, cleaning bullet points and unicode formatting.
-    Returns a list of structured lines/paragraphs.
-    """
-    lines = []
-    suffix = doc_path.suffix.lower()
-    if suffix == ".docx":
-        return _extract_docx_lines(doc_path)
-    elif suffix == ".pdf":
-        import fitz  # PyMuPDF
-        doc = fitz.open(str(doc_path))
-        for page in doc:
-            txt = page.get_text("text")
-            for raw_line in txt.split("\n"):
-                clean = _normalize_extracted_line(raw_line)
-                if clean:
-                    lines.append(clean)
-    else:
-        with open(doc_path, "r", encoding="utf-8", errors="replace") as f:
-            content = f.read()
-
-        content = content.replace("\r\n", "\n")
-        for raw_line in content.split("\n"):
-            clean = _normalize_extracted_line(raw_line)
-            if clean:
-                lines.append(clean)
-
-    return lines
+    """Backward-compatible wrapper returning extracted text lines cleanly."""
+    return [it["text"] for it in extract_document_items(doc_path) if it["type"] == "text"]
 
 
 def blend_ink_onto_page(page_arr: np.ndarray, ink_img: Image.Image, x: int, y: int):
@@ -337,6 +423,43 @@ def draw_handwritten_strikethrough(page_arr: np.ndarray, x1: int, x2: int, y: in
 
     stroke_img = Image.fromarray(stroke_canvas, mode="RGBA")
     blend_ink_onto_page(page_arr, stroke_img, min_x, min_y)
+
+
+def clean_printed_date_label(page_arr: np.ndarray, page_side: str = "left"):
+    """
+    Cleanly removes the factory-printed 'Date ________' label above the top double header rule
+    while keeping the double horizontal rule line intact and preserving subtle paper grain.
+    """
+    h, w = page_arr.shape[:2]
+    gray = cv2.cvtColor(page_arr, cv2.COLOR_RGB2GRAY)
+
+    # Locate the top double header rule vertically in [0.075h .. 0.145h]
+    x_probe_l = int(w * 0.18) if page_side == "left" else int(w * 0.22)
+    x_probe_r = min(w, x_probe_l + int(w * 0.22))
+    vert_prof = np.mean(gray[int(h * 0.075):int(h * 0.145), x_probe_l:x_probe_r], axis=1)
+    y_rule = int(h * 0.075) + int(np.argmin(vert_prof))
+
+    # Printed 'Date ____' sits strictly in the horizontal band right above the double rule
+    y_top = max(0, y_rule - int(h * 0.020))
+    y_bot = max(y_top + 6, y_rule - 7)
+    x_start = int(w * 0.10) if page_side == "left" else int(w * 0.165)
+    x_end = int(w * 0.36) if page_side == "left" else int(w * 0.40)
+
+    roi_gray = gray[y_top:y_bot, x_start:x_end]
+    paper_med = float(np.median(roi_gray))
+    ink_mask = (roi_gray < (paper_med - 13.0)).astype(np.uint8) * 255
+    if not np.any(ink_mask):
+        return
+
+    dilated = cv2.dilate(ink_mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)), iterations=1)
+    roi_rgb = page_arr[y_top:y_bot, x_start:x_end]
+    inpainted = cv2.inpaint(roi_rgb, dilated, inpaintRadius=8, flags=cv2.INPAINT_TELEA)
+
+    # Restore faint organic paper texture over inpainted pixels
+    noise = np.random.normal(0.0, 1.3, inpainted.shape).astype(np.float32)
+    mask_f = (dilated > 0)[:, :, None].astype(np.float32)
+    textured = np.clip(inpainted.astype(np.float32) + noise * mask_f, 0, 255).astype(np.uint8)
+    page_arr[y_top:y_bot, x_start:x_end] = textured
 
 
 def apply_photorealistic_optics(page_arr: np.ndarray, page_side: str = "left") -> np.ndarray:
@@ -555,21 +678,23 @@ class AuthenticHandwritingEngine:
         print(f"  - Symbols           : {len(self.symbol_glyphs)} classes | {total_s} total variants")
 
     def _pick_variant(self, glyph_list: list, key: str, is_repeated: bool = False) -> Image.Image:
-        """Picks a variant from glyph_list, cycling variants and avoiding identical repeats."""
+        """Picks a variant from glyph_list and adds subtle natural variation so repeated glyphs never clone."""
         if not glyph_list:
             return None
 
         if len(glyph_list) == 1:
             img = glyph_list[0]
-            if is_repeated:
-                # Organic micro-variation for single-variant repeated characters (e.g. 'mm')
+            # Apply subtle natural posture jitter on every occurrence (stronger on immediate repeats)
+            if is_repeated or random.random() < 0.65:
                 w, h = img.size
-                scale_w = random.uniform(0.96, 1.04)
-                scale_h = random.uniform(0.97, 1.03)
-                nw, nh = max(2, int(round(w * scale_w))), max(2, int(round(h * scale_h)))
+                s_min, s_max = (0.95, 1.05) if is_repeated else (0.97, 1.03)
+                rot_lim = 1.15 if is_repeated else 0.70
+                nw = max(2, int(round(w * random.uniform(s_min, s_max))))
+                nh = max(2, int(round(h * random.uniform(s_min, s_max))))
                 img = img.resize((nw, nh), Image.BICUBIC)
-                rot = random.uniform(-0.5, 0.5)
-                img = img.rotate(rot, resample=Image.BICUBIC, expand=True)
+                rot = random.uniform(-rot_lim, rot_lim)
+                if abs(rot) > 0.1:
+                    img = img.rotate(rot, resample=Image.BICUBIC, expand=True)
             return img
 
         # Multiple physical variants available on disk
@@ -697,7 +822,11 @@ class AuthenticHandwritingEngine:
 
         base_ref_y = max_above + 4
 
-        # Assemble characters with realistic handwriting kerning and line slope alignment
+        # Assemble characters with realistic handwriting kerning, word-level micro-arc, and line slope
+        word_arc = random.uniform(-1.5, 1.5) * scale_factor if (jitter and len(char_items) >= 4) else 0.0
+        word_drift = random.uniform(-0.8, 0.8) * scale_factor if (jitter and len(char_items) >= 3) else 0.0
+        est_span = max(1.0, sum(it["w"] for it in char_items) - 3.0 * scale_factor * len(char_items))
+
         curr_x = 0
         placements = []
         for i, item in enumerate(char_items):
@@ -715,23 +844,90 @@ class AuthenticHandwritingEngine:
                     kern -= int(3.0 * scale_factor)
 
             char_x = max(0, curr_x + kern)
+            t_word = min(1.0, char_x / est_span)
+            arc_dy = (4.0 * word_arc * t_word * (1.0 - t_word)) + (word_drift * t_word)
             bj = random.uniform(-0.65, 0.65) if jitter else 0.0
             slope_dy = line_slope * char_x
-            char_y = int(base_ref_y - item["above"] + slope_dy + bj)
+            char_y = int(base_ref_y - item["above"] + slope_dy + arc_dy + bj)
 
-            placements.append((item["img"], char_x, char_y))
+            placements.append((item["img"], char_x, char_y, item["ch"]))
             # Natural stroke overlap
             curr_x = char_x + item["w"] - int(3 * scale_factor)
 
-        all_min_y = min(cy for _, _, cy in placements)
-        all_max_y = max(cy + img.height for img, _, cy in placements)
+        all_min_y = min(cy for _, _, cy, _ in placements)
+        all_max_y = max(cy + img.height for img, _, cy, _ in placements)
 
         y_pad = max(4, 4 - all_min_y)
         total_w = curr_x + 8
         total_h = (all_max_y - all_min_y) + y_pad + 8
 
+        # Draw natural ballpoint cursive bridges for adjacent ligature pairs underneath the glyphs
         word_img = Image.new("RGBA", (total_w, total_h), (0, 0, 0, 0))
-        for g_img, cx, cy in placements:
+        bridge_arr = np.zeros((total_h, total_w, 4), dtype=np.uint8)
+        for i in range(1, len(placements)):
+            prev_img, px1, py1, prev_ch = placements[i - 1]
+            curr_img, px2, py2, curr_ch = placements[i]
+            if not (prev_ch.islower() and curr_ch.islower()):
+                continue
+            if (prev_ch, curr_ch) not in COMMON_LIGATURE_PAIRS:
+                continue
+
+            p_arr = np.array(prev_img)
+            c_arr = np.array(curr_img)
+            # Lower-body y zone (tracking local baseline slope cleanly)
+            local_base_y = (base_ref_y + y_pad) + int(line_slope * px2)
+            y_band_min = int(local_base_y - target_cap_height * 0.48)
+            y_band_max = int(local_base_y + target_cap_height * 0.08)
+
+            # Exit pixel from rightmost 28% of prev glyph in lower body
+            p_cols = max(1, int(prev_img.width * 0.28))
+            p_ink = np.argwhere(p_arr[:, prev_img.width - p_cols:, 3] > 70)
+            p_valid = []
+            for ry, rx in p_ink:
+                abs_y = py1 + y_pad + ry
+                if y_band_min <= abs_y <= y_band_max:
+                    p_valid.append((px1 + (prev_img.width - p_cols) + rx, abs_y))
+
+            # Entry pixel from leftmost 28% of curr glyph in lower body
+            c_cols = max(1, int(curr_img.width * 0.28))
+            c_ink = np.argwhere(c_arr[:, :c_cols, 3] > 70)
+            c_valid = []
+            for ry, rx in c_ink:
+                abs_y = py2 + y_pad + ry
+                if y_band_min <= abs_y <= y_band_max:
+                    c_valid.append((px2 + rx, abs_y))
+
+            if not p_valid or not c_valid:
+                continue
+
+            exit_pt = max(p_valid, key=lambda pt: pt[0])
+            entry_pt = min(c_valid, key=lambda pt: pt[0])
+            dx = entry_pt[0] - exit_pt[0]
+            dy = abs(entry_pt[1] - exit_pt[1])
+
+            if 1 <= dx <= int(18 * scale_factor) and dy <= int(16 * scale_factor):
+                ink_pixels = p_arr[p_arr[:, :, 3] > 100][:, :3]
+                if len(ink_pixels) > 0:
+                    med_rgb = tuple(int(v) for v in np.median(ink_pixels, axis=0))
+                else:
+                    med_rgb = (32, 75, 215)
+
+                mid_x = 0.5 * (exit_pt[0] + entry_pt[0])
+                mid_y = 0.5 * (exit_pt[1] + entry_pt[1]) + (1.6 * scale_factor)
+                steps = max(6, int(dx))
+                b_thick = max(1, int(round(1.9 * scale_factor)))
+                prev_bp = exit_pt
+                for s_i in range(1, steps + 1):
+                    t = s_i / float(steps)
+                    bx = int(round(((1 - t) ** 2) * exit_pt[0] + 2 * (1 - t) * t * mid_x + (t ** 2) * entry_pt[0]))
+                    by = int(round(((1 - t) ** 2) * exit_pt[1] + 2 * (1 - t) * t * mid_y + (t ** 2) * entry_pt[1]))
+                    b_alpha = int(round(150 - 30 * math.sin(t * math.pi)))
+                    cv2.line(bridge_arr, prev_bp, (bx, by), (*med_rgb, b_alpha), b_thick, cv2.LINE_AA)
+                    prev_bp = (bx, by)
+
+        bridge_img = Image.fromarray(bridge_arr, mode="RGBA")
+        word_img = Image.alpha_composite(word_img, bridge_img)
+        for g_img, cx, cy, _ in placements:
             word_img.paste(g_img, (cx, cy + y_pad), g_img)
 
         # Apply ballpoint ink micro-physics (micro-texture and turnaround pooling)
@@ -930,6 +1126,8 @@ def parse_args():
                         help="Disable natural handwriting fatigue progression across pages")
     parser.add_argument("--no_correction", action="store_true",
                         help="Disable authentic human neat strike-through correction")
+    parser.add_argument("--clean_printed_date", action="store_true",
+                        help="Cleanly remove factory-printed 'Date ____' text from blank notebook headers")
     return parser.parse_args()
 
 
@@ -978,15 +1176,18 @@ def main():
     print(f"Mobile Optics    : {'Disabled' if args.no_optics else 'Enabled (Lens Vignette + Spiral Ambient Shadow)'}")
     print(f"Hand Fatigue     : {'Disabled' if args.no_fatigue else 'Enabled (Progressive Slant & Space Relaxation)'}")
     print(f"Human Correction : {'Disabled' if args.no_correction else 'Enabled (Authentic Ballpoint Strike-Through)'}")
+    print(f"Printed Date     : {'Cleaned / Removed' if args.clean_printed_date else 'Preserved on Paper'}")
     print(f"Output PDF       : {output_path}")
     print("=" * 70 + "\n")
 
-    # 2. Extract content lines
-    content_lines = extract_content_lines(input_path)
-    if not content_lines:
-        print("[Error] No readable text found in document.")
+    # 2. Extract structured items (text lines + inline tables/diagrams)
+    doc_items = extract_document_items(input_path)
+    if not doc_items:
+        print("[Error] No readable content found in document.")
         return
-    print(f"[1/4] Extracted {len(content_lines)} content lines from document.")
+    num_text = sum(1 for it in doc_items if it["type"] == "text")
+    num_diag = sum(1 for it in doc_items if it["type"] == "diagram")
+    print(f"[1/4] Extracted {num_text} text lines and {num_diag} inline diagram/table block(s).")
 
     # 3. Analyze templates
     print("[2/4] Detecting horizontal ruled lines and margins on notebook templates...")
@@ -1057,6 +1258,10 @@ def main():
         page_arr = np.array(Image.open(t_path).convert("RGB"))
         print(f"\n  >>> [Page {page_num}] Switched to {side.upper()} Notebook Page ({t_path.name})")
 
+        # Optionally remove factory-printed 'Date ____' label on blank templates
+        if args.clean_printed_date and not (page_num == 1 and cover_template):
+            clean_printed_date_label(page_arr, page_side=side)
+
         # Auto-fill handwritten Date header on printed Date line
         if args.date and t_path.name in date_coords:
             dx, dy, d_cap_h = date_coords[t_path.name]
@@ -1084,9 +1289,61 @@ def main():
     total_words = 0
     correction_done = False
     prev_was_heading = False
-    total_est_pages = max(2, len(content_lines) // 10)
+    total_est_pages = max(2, (num_text // 10) + num_diag)
 
-    for line_idx, line in enumerate(tqdm(content_lines, desc="Writing Document", unit="line")):
+    # Lazy import DSA diagram renderer if inline diagrams or Word tables appear
+    dsa_mod = None
+    if num_diag > 0:
+        import importlib
+        dsa_mod = importlib.import_module("dsa_diagram_renderer")
+
+    text_line_counter = 0
+    for item_idx, item in enumerate(tqdm(doc_items, desc="Writing Document", unit="item")):
+        # Handle inline DSA trees, graphs, arrays, or Word tables
+        if item["type"] == "diagram":
+            if dsa_mod is None:
+                continue
+            avail_w = int((current_prof.right_margin - current_prof.left_margin) * 0.94)
+            diag_img = dsa_mod.render_diagram_from_spec(
+                item["kind"],
+                item["data"],
+                engine=engine,
+                max_width=avail_w,
+                line_spacing=current_prof.line_spacing,
+                target_cap_h=current_prof.target_cap_h
+            )
+            if diag_img is None:
+                continue
+
+            lines_needed = max(2, math.ceil(diag_img.height / float(current_prof.line_spacing)))
+            if current_line_idx + lines_needed > current_prof.num_lines and current_line_idx > 0:
+                rendered_pages.append(finalize_page(current_page_arr, current_side))
+                next_side = "right" if current_side == "left" else "left"
+                current_page_arr, current_prof, current_side = switch_page(next_side)
+                current_line_idx = 0
+                avail_w = int((current_prof.right_margin - current_prof.left_margin) * 0.94)
+                if diag_img.width > avail_w:
+                    diag_img = dsa_mod.render_diagram_from_spec(
+                        item["kind"], item["data"], engine=engine, max_width=avail_w,
+                        line_spacing=current_prof.line_spacing, target_cap_h=current_prof.target_cap_h
+                    )
+                    lines_needed = max(2, math.ceil(diag_img.height / float(current_prof.line_spacing)))
+
+            if current_line_idx > 0 and not prev_was_heading:
+                current_line_idx = min(current_prof.num_lines - 1, current_line_idx + 1)
+
+            diag_x = current_prof.left_margin + max(0, (avail_w - diag_img.width) // 3)
+            top_line_y = current_prof.get_line_y(current_line_idx, diag_x)
+            paste_y = int(top_line_y - current_prof.line_spacing * 0.65)
+            blend_ink_onto_page(current_page_arr, diag_img, diag_x, paste_y)
+            current_line_idx += lines_needed
+            prev_was_heading = False
+            continue
+
+        line = item["text"]
+        line_idx = text_line_counter
+        text_line_counter += 1
+
         # Calculate natural page fatigue progression
         page_progress = min(1.0, len(rendered_pages) / float(max(1, total_est_pages - 1)))
         page_slant = 0.0 if args.no_fatigue else (page_progress * 0.70)  # 0.0 to 0.70 deg forward drift
@@ -1109,9 +1366,12 @@ def main():
         is_section_title = is_major_heading or is_named_section
         is_numbered_step = is_numbered_line and not is_major_heading
 
-        # 1. Orphan Section Header Prevention (Keep with Next):
+        # 1. Smart Multi-Line Orphan Heading Prevention (Keep with Following Lines):
         remaining_lines = current_prof.num_lines - current_line_idx
-        if (is_section_title or is_part_label) and remaining_lines <= 5 and current_line_idx > 0:
+        est_chars_per_line = max(28, int((current_prof.right_margin - current_prof.left_margin) / max(20.0, current_prof.target_cap_h * 0.65)))
+        est_heading_lines = max(1, math.ceil(len(stripped) / float(est_chars_per_line)))
+        min_keep_lines = est_heading_lines + 4
+        if (is_section_title or is_part_label) and remaining_lines <= min_keep_lines and current_line_idx > 0:
             rendered_pages.append(finalize_page(current_page_arr, current_side))
             next_side = "right" if current_side == "left" else "left"
             current_page_arr, current_prof, current_side = switch_page(next_side)
@@ -1155,28 +1415,41 @@ def main():
                 continue
             clean_w = word.strip()
 
-            # Target cap height: normal for title/label, slightly smaller (~82%) for text after title
-            if has_colon_label and is_after_colon:
-                word_cap_h = int(current_prof.target_cap_h * 0.82)
-            else:
-                word_cap_h = current_prof.target_cap_h
+            # Target cap height with subtle word-level human rhythm jitter (±3%)
+            base_word_cap_h = int(current_prof.target_cap_h * 0.82) if (has_colon_label and is_after_colon) else current_prof.target_cap_h
+            word_cap_h = max(20, int(round(base_word_cap_h * random.uniform(0.968, 1.032))))
 
             # Calculate local line slope at current_x
             local_slope = current_prof.get_line_slope(current_line_idx, int(current_x))
 
-            # Authentic human slip-up / strike-through correction (on Page 3 under Zero Tolerance)
-            if not args.no_correction and not correction_done and len(rendered_pages) >= 2 and clean_w.lower() == "cheat,":
-                res = engine.render_word(clean_w, target_cap_height=word_cap_h, line_slope=local_slope, fatigue_slant=page_slant)
-                if res is not None:
-                    w_img, w_base = res
-                    line_y = current_prof.get_line_y(current_line_idx, int(current_x))
-                    paste_y = int(line_y - w_base)
-                    blend_ink_onto_page(current_page_arr, w_img, int(current_x), paste_y)
-                    strike_y = int(line_y - w_base + w_img.height * 0.58)
-                    draw_handwritten_strikethrough(current_page_arr, int(current_x), int(current_x + w_img.width), strike_y, slope=local_slope)
-                    current_x += w_img.width + int(12 * (word_cap_h / 80.0))
-                    correction_done = True
-                    continue
+            # Generalized authentic human slip-up / single-stroke pen correction (once per multi-page document)
+            if (
+                not args.no_correction
+                and not correction_done
+                and not (is_section_title or is_main_title or is_part_label)
+                and ((len(rendered_pages) >= 1 and total_words >= 150) or clean_w.lower() == "cheat,")
+                and clean_w.isalpha()
+                and 5 <= len(clean_w) <= 8
+            ):
+                if clean_w.lower() == "cheat,":
+                    slip_w = clean_w
+                elif clean_w[1] != clean_w[2]:
+                    slip_w = clean_w[0] + clean_w[2] + clean_w[1] + clean_w[3:]
+                else:
+                    slip_w = clean_w[:3]
+                slip_res = engine.render_word(slip_w, target_cap_height=word_cap_h, line_slope=local_slope, fatigue_slant=page_slant)
+                if slip_res is not None:
+                    s_img, s_base = slip_res
+                    if current_x + (s_img.width * 2.2) < current_prof.right_margin:
+                        line_y = current_prof.get_line_y(current_line_idx, int(current_x))
+                        paste_y = int(line_y - s_base)
+                        blend_ink_onto_page(current_page_arr, s_img, int(current_x), paste_y)
+                        strike_y = int(line_y - s_base + s_img.height * 0.58)
+                        draw_handwritten_strikethrough(current_page_arr, int(current_x), int(current_x + s_img.width), strike_y, slope=local_slope)
+                        current_x += s_img.width + int(18 * (word_cap_h / 80.0))
+                        correction_done = True
+                        if clean_w.lower() == "cheat,":
+                            continue
 
             # Render handwritten word with authentic glyphs following local line slope
             res = engine.render_word(clean_w, target_cap_height=word_cap_h, line_slope=local_slope, fatigue_slant=page_slant)

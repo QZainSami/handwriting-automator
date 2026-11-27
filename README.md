@@ -89,7 +89,7 @@ Before generating pages, you need to capture your personal handwriting style. St
 
 | Approach | Required Samples | Target Folder | Output Location |
 | :--- | :--- | :--- | :--- |
-| **Option A: Personal Glyph Bank (Recommended)** | **1 single A4 calibration sheet** (89 character boxes: `A–Z`, `a–z`, `0–9`, punctuation, plus optional alternate variants & 3 `r` styles) | Photo saved in `data/raw_assignments/` | `data/user_glyphs/` |
+| **Option A: Personal Glyph Bank (Recommended)** | **1 single A4 calibration sheet** (100 character boxes: `A–Z`, `a–z`, `0–9`, punctuation, plus optional extra letter variants & 3 `r` styles) | Photo saved in `data/raw_assignments/` | `data/user_glyphs/` |
 | **Option B: DiffusionPen Neural Fine-Tuning** | **5–10 handwritten pages** (`.jpg`/`.png` photos or a scanned multi-page `.pdf`), yielding roughly **250–500+ words** | `data/raw_assignments/` | `DiffusionPen/finetuned_diffusionpen/` & `DiffusionPen/style_models/` |
 
 ---
@@ -211,15 +211,17 @@ Your rendered notebook pages will be saved in `output_pages/`:
 | `--cover_template` | `None` (auto-detects `*cover*`) | Optional custom Page 1 photo containing physically written name/subject lines. |
 | `--start_line_p1` | `None` (auto-detects) | 0-indexed starting ruled line for Page 1 when using a cover template. |
 | `--date` | `None` (omitted) | Optional handwritten date string to write on the notebook Date header. |
+| `--clean_printed_date` | `False` | Cleanly erase factory-printed `Date ____` label from blank notebook pages. |
 | `--page_numbers` | `False` (disabled) | Enable tiny handwritten corner page numbers (`Page 1`, `Page 2`, ...). |
 | `--no_optics` | `False` | Disable subtle camera vignette & spiral binding contact shadow. |
 | `--no_fatigue` | `False` | Disable progressive forward slant & word-spacing relaxation across pages. |
-| `--no_correction` | `False` | Disable single-stroke pen correction behavior. |
+| `--no_correction` | `False` | Disable single-stroke natural typo slip + pen correction behavior. |
 
 ### Built-In Realism Pipeline
 - **Physical Multiply Ink Blending**: Translucent ink blends optically over paper grain and ruled lines without artificial white boxes.
+- **True Cursive Stroke Connectors & Micro-Variation**: Bridges common cursive pairs (`th`, `he`, `in`, `er`, `re`, etc.) with subtle ballpoint curves, plus word-level baseline micro-arcs and per-word cap-height rhythm jitter.
 - **2D Ruled-Line Curve Tracking**: Samples horizontal ruled lines column-by-column using `scipy.signal.find_peaks` + interpolation so words follow real page curvature.
-- **Native Word (`.docx`) Parsing**: Preserves bullet lists (`•`), lettered questions (`a.`, `b.`), numbered steps (`1.`–`4.`), and typographic hierarchy (`Topic: explanation`).
+- **Native Word (`.docx`) Tables & Lists + Inline DSA Diagrams**: Preserves `.docx` bullets (`•`), lettered questions, numbered steps, AND automatically renders embedded `.docx` tables or Markdown/inline `[TREE: ...]`, `[GRAPH: ...]`, `[TABLE: ...]`, `[ARRAY: ...]` blocks directly onto the notebook lines.
 - **Multi-Line Heading Underlines**: Freehand ballpoint underlines with natural pressure taper automatically span wrapped multi-line titles and headings.
 
 ---

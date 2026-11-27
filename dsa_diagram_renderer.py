@@ -68,7 +68,8 @@ def draw_handwritten_circle(
     cy: float,
     radius: float,
     ink_rgb: Tuple[int, int, int] = BLUE_INK_RGB,
-    wobble_strength: float = 1.0
+    wobble_strength: float = 1.0,
+    base_thickness: int = 2
 ) -> None:
     """
     Draws a photorealistic hand-drawn circle for a graph/tree node.
@@ -90,8 +91,9 @@ def draw_handwritten_circle(
     # Harmonics for organic hand wobble
     p1 = random.uniform(0, 2 * math.pi)
     p2 = random.uniform(0, 2 * math.pi)
-    amp1 = random.uniform(0.4, 0.9) * wobble_strength
-    amp2 = random.uniform(0.2, 0.5) * wobble_strength
+    scale_w = max(1.0, radius / 36.0)
+    amp1 = random.uniform(0.4, 0.9) * wobble_strength * scale_w
+    amp2 = random.uniform(0.2, 0.5) * wobble_strength * scale_w
 
     pts = []
     for theta in thetas:
@@ -123,11 +125,11 @@ def draw_handwritten_circle(
         if t > 0.85:
             overlap_t = (t - 0.85) / 0.15
             alpha = int(round(220 * (1.0 - 0.55 * overlap_t)))
-            thickness = max(2, int(round(2.2 - 0.8 * overlap_t)))
+            thickness = max(2, int(round(base_thickness * (1.0 - 0.35 * overlap_t))))
         else:
             pressure = 0.85 + 0.3 * math.sin(t * math.pi * 2.0 + p1)
             alpha = int(np.clip(180 + 60 * pressure, 140, 245))
-            thickness = max(2, int(round(2.0 + 0.8 * pressure)))
+            thickness = max(2, int(round(base_thickness + 0.45 * base_thickness * (pressure - 0.8))))
 
         cv2.line(canvas, pt1, pt2, (*ink_rgb, alpha), thickness, cv2.LINE_AA)
 
@@ -184,11 +186,11 @@ def draw_handwritten_arrowhead(
     direction_angle: float,
     ink_rgb: Tuple[int, int, int] = BLUE_INK_RGB,
     arrow_len: float = 16.0,
-    arrow_spread: float = 0.42
+    arrow_spread: float = 0.42,
+    thickness: int = 2
 ) -> None:
     """Draws a clean, two-stroke hand-drawn arrowhead at tip_pt pointing in direction_angle."""
     tx, ty = tip_pt
-    # Two wings: left and right
     angle_left = direction_angle + math.pi - arrow_spread + random.uniform(-0.05, 0.05)
     angle_right = direction_angle + math.pi + arrow_spread + random.uniform(-0.05, 0.05)
 
@@ -197,8 +199,43 @@ def draw_handwritten_arrowhead(
     w2_x = tx + arrow_len * math.cos(angle_right)
     w2_y = ty + arrow_len * math.sin(angle_right)
 
-    draw_handwritten_stroke(canvas, (w1_x, w1_y), (tx, ty), ink_rgb=ink_rgb, sag=random.uniform(-0.5, 0.5), thickness=2)
-    draw_handwritten_stroke(canvas, (w2_x, w2_y), (tx, ty), ink_rgb=ink_rgb, sag=random.uniform(-0.5, 0.5), thickness=2)
+    draw_handwritten_stroke(canvas, (w1_x, w1_y), (tx, ty), ink_rgb=ink_rgb, sag=random.uniform(-0.5, 0.5), thickness=thickness)
+    draw_handwritten_stroke(canvas, (w2_x, w2_y), (tx, ty), ink_rgb=ink_rgb, sag=random.uniform(-0.5, 0.5), thickness=thickness)
+
+
+def _render_phrase(engine: Any, text: str, cap_h: int) -> Optional[Tuple[Image.Image, int]]:
+    """Renders single or multi-word strings cleanly with natural spaces."""
+    if not text or engine is None:
+        return None
+    words = [w for w in str(text).strip().split() if w]
+    if not words:
+        return None
+    if len(words) == 1:
+        return engine.render_word(words[0], target_cap_height=cap_h)
+
+    rendered = []
+    space_w = max(8, int(cap_h * 0.34))
+    max_above = 0
+    max_below = 0
+    for w in words:
+        res = engine.render_word(w, target_cap_height=cap_h)
+        if res is None:
+            continue
+        im, base = res
+        rendered.append((im, base))
+        max_above = max(max_above, base)
+        max_below = max(max_below, im.height - base)
+    if not rendered:
+        return None
+
+    total_w = sum(im.width for im, _ in rendered) + space_w * (len(rendered) - 1) + 4
+    total_h = max(4, max_above + max_below + 4)
+    out = Image.new("RGBA", (total_w, total_h), (0, 0, 0, 0))
+    cx = 0
+    for im, base in rendered:
+        out.paste(im, (cx, int(max_above - base)), im)
+        cx += im.width + space_w
+    return out, max_above
 
 
 def render_centered_label(
@@ -209,21 +246,17 @@ def render_centered_label(
     cy: int,
     cap_h: int = 34
 ) -> None:
-    """Renders handwritten text centered precisely at (cx, cy) using AuthenticHandwritingEngine."""
-    if not text or engine is None:
-        return
-    res = engine.render_word(text, target_cap_height=cap_h)
+    """Renders handwritten text (single or multi-word) centered precisely at (cx, cy)."""
+    res = _render_phrase(engine, text, cap_h)
     if res is None:
         return
     w_img, w_base = res
     gw, gh = w_img.size
 
-    # Baseline is typically at w_base from top. The visual vertical center of capital letters is ~(w_base - cap_h/2)
     visual_center_y = int(w_base - (cap_h * 0.45))
     paste_x = int(cx - (gw / 2.0))
     paste_y = int(cy - visual_center_y)
 
-    # Paste onto canvas with subpixel alpha compositing
     ch, cw = canvas.shape[:2]
     x1, y1 = max(0, paste_x), max(0, paste_y)
     x2, y2 = min(cw, paste_x + gw), min(ch, paste_y + gh)
@@ -242,7 +275,6 @@ def render_centered_label(
     new_rgb = ink_patch[:, :, :3].astype(float)
     new_a = ink_patch[:, :, 3:4].astype(float)
 
-    # Standard over-operator for transparent canvas
     out_a = cur_rgba[:, :, 3:4] + new_a * (1.0 - cur_rgba[:, :, 3:4] / 255.0)
     out_rgb = cur_rgba[:, :, :3] * (1.0 - alpha) + new_rgb * alpha
     canvas[y1:y2, x1:x2] = np.clip(np.dstack([out_rgb, out_a]), 0, 255).astype(np.uint8)
@@ -336,6 +368,8 @@ def render_binary_tree(
 
     width, height = layout_binary_tree(root, node_radius=node_radius, level_h=level_h)
     canvas = create_blank_canvas(width, height)
+    stroke_t = max(2, int(round(font_cap_h / 16.0)))
+    sag_scale = max(1.0, font_cap_h / 34.0)
 
     # 1. Draw Edges first (so circle perimeters sit neatly over edge starts)
     def draw_edges(node: TreeNode):
@@ -344,18 +378,16 @@ def render_binary_tree(
         for child in [node.left, node.right]:
             if child is None:
                 continue
-            # Direction vector from parent to child
             dx = child.x - node.x
             dy = child.y - node.y
             dist = math.hypot(dx, dy)
             if dist > 0.001:
                 ux = dx / dist
                 uy = dy / dist
-                # Stop edge exactly at circle perimeters
                 p_start = (node.x + ux * node_radius, node.y + uy * node_radius)
                 p_end = (child.x - ux * node_radius, child.y - uy * node_radius)
-                sag = random.uniform(-1.5, 1.5)
-                draw_handwritten_stroke(canvas, p_start, p_end, sag=sag, thickness=2)
+                sag = random.uniform(-1.5, 1.5) * sag_scale
+                draw_handwritten_stroke(canvas, p_start, p_end, sag=sag, thickness=stroke_t)
             draw_edges(child)
 
     draw_edges(root)
@@ -364,7 +396,7 @@ def render_binary_tree(
     def draw_nodes(node: TreeNode):
         if node is None:
             return
-        draw_handwritten_circle(canvas, node.x, node.y, node_radius)
+        draw_handwritten_circle(canvas, node.x, node.y, node_radius, base_thickness=stroke_t)
         if engine:
             render_centered_label(canvas, engine, node.val, int(node.x), int(node.y), cap_h=font_cap_h)
         draw_nodes(node.left)
@@ -393,16 +425,14 @@ def render_graph(
     Renders an authentic hand-drawn graph (directed or undirected) with nodes,
     connection strokes, arrowheads, and optional edge weights.
     """
-    # 1. Determine node positions
     node_coords: Dict[str, Tuple[float, float]] = {}
     if isinstance(nodes, dict):
         node_coords = {k: (float(v[0]), float(v[1])) for k, v in nodes.items()}
     else:
-        # Automatic circular layout
-        n = len(nodes)
+        n = max(1, len(nodes))
         cx = width / 2.0
         cy = height / 2.0
-        r_layout = min(width, height) * 0.38
+        r_layout = min(width, height) * 0.36
         for i, name in enumerate(nodes):
             angle = (2.0 * math.pi * i / n) - (math.pi / 2.0)
             nx = cx + r_layout * math.cos(angle)
@@ -410,6 +440,8 @@ def render_graph(
             node_coords[name] = (nx, ny)
 
     canvas = create_blank_canvas(width, height)
+    stroke_t = max(2, int(round(font_cap_h / 16.0)))
+    scale_g = max(1.0, font_cap_h / 34.0)
 
     # 2. Draw Edges
     for edge in edges:
@@ -433,28 +465,25 @@ def render_graph(
         uy = dy / dist
         angle = math.atan2(dy, dx)
 
-        # Edge endpoints at node perimeters
         start_pt = (p_u[0] + ux * node_radius, p_u[1] + uy * node_radius)
         end_pt = (p_v[0] - ux * node_radius, p_v[1] - uy * node_radius)
 
-        sag = random.uniform(-2.0, 2.0)
-        draw_handwritten_stroke(canvas, start_pt, end_pt, sag=sag, thickness=2)
+        sag = random.uniform(-2.0, 2.0) * scale_g
+        draw_handwritten_stroke(canvas, start_pt, end_pt, sag=sag, thickness=stroke_t)
 
         if directed:
-            draw_handwritten_arrowhead(canvas, end_pt, angle, arrow_len=18.0)
+            draw_handwritten_arrowhead(canvas, end_pt, angle, arrow_len=16.0 * scale_g, thickness=stroke_t)
 
-        # Draw edge weight
         if weight is not None and engine is not None:
             mid_x = (start_pt[0] + end_pt[0]) / 2.0
             mid_y = (start_pt[1] + end_pt[1]) / 2.0
-            # Offset perpendicularly
-            nx = -uy * 22.0
-            ny = ux * 22.0
-            render_centered_label(canvas, engine, str(weight), int(mid_x + nx), int(mid_y + ny), cap_h=int(font_cap_h * 0.75))
+            nx = -uy * (22.0 * scale_g)
+            ny = ux * (22.0 * scale_g)
+            render_centered_label(canvas, engine, str(weight), int(mid_x + nx), int(mid_y + ny), cap_h=int(font_cap_h * 0.78))
 
     # 3. Draw Nodes and Labels
     for name, (nx, ny) in node_coords.items():
-        draw_handwritten_circle(canvas, nx, ny, node_radius)
+        draw_handwritten_circle(canvas, nx, ny, node_radius, base_thickness=stroke_t)
         if engine:
             render_centered_label(canvas, engine, name, int(nx), int(ny), cap_h=font_cap_h)
 
@@ -477,52 +506,62 @@ def render_table(
 ) -> Image.Image:
     """
     Renders an authentic student hand-drawn table (e.g. DP matrix, Dijkstra distance table).
-    Features:
-    - Freehand ruler lines with subtle straightness wobble.
-    - Authentic corner line overshoots (classic student notebook look).
-    - Centered handwritten cell labels using AuthenticHandwritingEngine.
     """
     num_cols = len(headers)
+    if num_cols == 0:
+        raise ValueError("Table must have at least one header column.")
+
+    cell_pad = max(36, int(font_cap_h * 1.15))
     if col_widths is None:
-        # Default auto width per column
-        col_widths = [max(110, int(len(h) * 28 + 40)) for h in headers]
+        col_widths = []
+        for col_idx in range(num_cols):
+            max_w = max(90, int(font_cap_h * 3.0))
+            col_texts = [headers[col_idx]] + [r[col_idx] for r in rows if col_idx < len(r)]
+            for txt in col_texts:
+                if engine is not None:
+                    res = _render_phrase(engine, str(txt), int(font_cap_h * 1.05))
+                    if res is not None:
+                        max_w = max(max_w, res[0].width + cell_pad)
+                else:
+                    max_w = max(max_w, int(len(str(txt)) * font_cap_h * 0.75 + cell_pad))
+            col_widths.append(max_w)
 
     table_w = sum(col_widths)
-    num_rows = len(rows) + 1  # header + data
+    num_rows = len(rows) + 1
     table_h = num_rows * row_height
 
     total_w = table_w + (pad_x * 2)
     total_h = table_h + (pad_y * 2)
 
     canvas = create_blank_canvas(total_w, total_h)
+    stroke_t = max(2, int(round(font_cap_h / 16.0)))
+    scale_t = max(1.0, font_cap_h / 32.0)
 
-    # Calculate X positions of column dividers
     col_xs = [pad_x]
     curr_x = pad_x
     for cw in col_widths:
         curr_x += cw
         col_xs.append(curr_x)
 
-    # Calculate Y positions of row dividers
     row_ys = [pad_y + i * row_height for i in range(num_rows + 1)]
 
-    # Draw Horizontal Lines with organic corner overshoot (4-8px)
+    # Draw Horizontal Lines with organic corner overshoot
     for y in row_ys:
-        overshoot_l = random.uniform(4.0, 9.0)
-        overshoot_r = random.uniform(4.0, 9.0)
+        overshoot_l = random.uniform(4.0, 9.0) * scale_t
+        overshoot_r = random.uniform(4.0, 9.0) * scale_t
         p1 = (col_xs[0] - overshoot_l, y + random.uniform(-0.5, 0.5))
         p2 = (col_xs[-1] + overshoot_r, y + random.uniform(-0.5, 0.5))
-        sag = random.uniform(-1.0, 1.0)
-        draw_handwritten_stroke(canvas, p1, p2, sag=sag, thickness=2)
+        sag = random.uniform(-1.0, 1.0) * scale_t
+        draw_handwritten_stroke(canvas, p1, p2, sag=sag, thickness=stroke_t)
 
-    # Draw Vertical Lines with organic top/bottom overshoot (4-8px)
+    # Draw Vertical Lines with organic top/bottom overshoot
     for x in col_xs:
-        overshoot_t = random.uniform(4.0, 9.0)
-        overshoot_b = random.uniform(4.0, 9.0)
+        overshoot_t = random.uniform(4.0, 9.0) * scale_t
+        overshoot_b = random.uniform(4.0, 9.0) * scale_t
         p1 = (x + random.uniform(-0.5, 0.5), row_ys[0] - overshoot_t)
         p2 = (x + random.uniform(-0.5, 0.5), row_ys[-1] + overshoot_b)
-        sag = random.uniform(-1.0, 1.0)
-        draw_handwritten_stroke(canvas, p1, p2, sag=sag, thickness=2)
+        sag = random.uniform(-1.0, 1.0) * scale_t
+        draw_handwritten_stroke(canvas, p1, p2, sag=sag, thickness=stroke_t)
 
     # Render Header Text
     for col_idx, h_text in enumerate(headers):
@@ -562,6 +601,102 @@ def render_1d_array(
     rows = [[str(x) for x in elements]]
     col_widths = [box_size] * n
     return render_table(headers, rows, engine=engine, col_widths=col_widths, row_height=box_size, font_cap_h=font_cap_h)
+
+
+def render_diagram_from_spec(
+    kind: str,
+    spec: Any,
+    engine: Any = None,
+    max_width: int = 3000,
+    line_spacing: int = 180,
+    target_cap_h: int = 95
+) -> Optional[Image.Image]:
+    """
+    Parses and renders a DSA diagram ('tree', 'graph', 'table', 'array') directly at notebook
+    resolution, scaling proportionally if wider than max_width.
+    """
+    import ast
+    import re
+
+    cap_h = max(28, int(target_cap_h * 0.85))
+    kind_l = kind.lower().strip()
+    img = None
+
+    if kind_l == "tree":
+        data = ast.literal_eval(spec) if isinstance(spec, str) else spec
+        node_r = max(42.0, cap_h * 1.15)
+        lvl_h = max(115.0, line_spacing * 1.50)
+        img = render_binary_tree(data, engine=engine, node_radius=node_r, level_h=lvl_h, font_cap_h=cap_h)
+
+    elif kind_l == "graph":
+        if isinstance(spec, dict):
+            nodes = spec.get("nodes", [])
+            edges = spec.get("edges", [])
+            directed = bool(spec.get("directed", True))
+        else:
+            raw = str(spec)
+            directed = ("->" in raw)
+            edges = []
+            node_set = []
+            for part in re.split(r"[,;\n]+", raw):
+                part = part.strip()
+                if not part:
+                    continue
+                m = re.match(r"([A-Za-z0-9_]+)\s*(->|--)\s*([A-Za-z0-9_]+)(?:\s*\(\s*([^)]+)\s*\))?", part)
+                if m:
+                    u, op, v, w = m.group(1), m.group(2), m.group(3), m.group(4)
+                    if u not in node_set:
+                        node_set.append(u)
+                    if v not in node_set:
+                        node_set.append(v)
+                    edges.append((u, v, w))
+            nodes = node_set
+        node_r = max(42.0, cap_h * 1.15)
+        g_w = max(650, min(max_width, int(line_spacing * 7.5)))
+        g_h = max(480, int(line_spacing * 5.2))
+        img = render_graph(nodes, edges, directed=directed, engine=engine, node_radius=node_r, width=g_w, height=g_h, font_cap_h=cap_h)
+
+    elif kind_l == "table":
+        if isinstance(spec, dict):
+            headers = [str(c) for c in spec.get("headers", [])]
+            rows = [[str(c) for c in r] for r in spec.get("rows", [])]
+        else:
+            parsed_rows = []
+            for raw_l in str(spec).strip().splitlines():
+                line = raw_l.strip()
+                if not line:
+                    continue
+                if re.match(r"^\|?[\s\-:|]+\|?$", line):
+                    continue
+                cells = [c.strip() for c in line.strip("|").split("|")]
+                if cells:
+                    parsed_rows.append(cells)
+            if not parsed_rows:
+                return None
+            headers = parsed_rows[0]
+            rows = parsed_rows[1:]
+        row_h = max(54, int(line_spacing * 0.92))
+        img = render_table(headers, rows, engine=engine, row_height=row_h, font_cap_h=cap_h,
+                           pad_x=max(30, cap_h // 2), pad_y=max(24, cap_h // 3))
+
+    elif kind_l == "array":
+        if isinstance(spec, str):
+            s = spec.strip()
+            if s.startswith("["):
+                elems = ast.literal_eval(s)
+            else:
+                elems = [x.strip() for x in s.split(",") if x.strip()]
+        else:
+            elems = list(spec)
+        box_sz = max(66, int(line_spacing * 0.90))
+        img = render_1d_array(elems, engine=engine, box_size=box_sz, font_cap_h=cap_h)
+
+    if img is not None and max_width > 0 and img.width > max_width:
+        scale = max_width / float(img.width)
+        new_h = max(10, int(round(img.height * scale)))
+        img = img.resize((max_width, new_h), Image.LANCZOS)
+
+    return img
 
 
 def embed_diagram_on_page(

@@ -42,14 +42,14 @@ FIDUCIAL_CENTERS = np.array([
     [140.0, 3368.0],   # Bottom-Left
 ], dtype=np.float32)
 
-# Grid Geometry in Canonical Pixel Coordinates
+# Grid Geometry in Canonical Pixel Coordinates (10 rows x 10 cols = 100 boxes)
 GRID_X0 = 245
-GRID_Y0 = 445
+GRID_Y0 = 405
 COLS = 10
 BOX_W = 180
-BOX_H = 190
+BOX_H = 180
 COL_GAP = 21
-ROW_GAP = 100
+ROW_GAP = 96
 
 SYMBOL_SPECS = [
     ("+", "symbols", "plus", "+"),
@@ -82,6 +82,17 @@ VARIANT_SPECS = [
     ("t (alt)", "lower", "t_1", "t alt"),
     ("w (alt)", "lower", "w_1", "w alt"),
     ("l (alt)", "lower", "l_1", "l alt"),
+    ("n (alt)", "lower", "n_1", "n alt"),
+    ("i (alt)", "lower", "i_1", "i alt"),
+    ("h (alt)", "lower", "h_1", "h alt"),
+    ("c (alt)", "lower", "c_1", "c alt"),
+    ("u (alt)", "lower", "u_1", "u alt"),
+    ("m (alt)", "lower", "m_1", "m alt"),
+    ("p (alt)", "lower", "p_1", "p alt"),
+    ("d (alt)", "lower", "d_1", "d alt"),
+    ("g (alt)", "lower", "g_1", "g alt"),
+    ("y (alt)", "lower", "y_1", "y alt"),
+    ("k (alt)", "lower", "k_1", "k alt"),
 ]
 
 
@@ -135,7 +146,7 @@ def create_calibration_sheet(out_pdf: Path):
             "Keep all 4 black corner squares visible when taking a flat overhead photo.",
             fontsize=8.5, color="#334155", ha="center", va="center", linespacing=1.45)
 
-    ax.text(GRID_X0, 355, "Total Boxes: 89 (A-Z, a-z, 0-9, Punctuation, & Multi-Variant Styles)",
+    ax.text(GRID_X0, 345, f"Total Boxes: {len(cells)} (A-Z, a-z, 0-9, Punctuation, & Multi-Variant Styles)",
             fontsize=9.0, fontweight="bold", color="#1E40AF", ha="left", va="center")
 
     # Draw grid cells
