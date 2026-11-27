@@ -126,7 +126,7 @@ class RenderStudioView(SmoothScrollPage):
         t.setObjectName("PageTitle")
         hdr.addWidget(t)
         hdr.addStretch(1)
-        b_dsa = AnimatedButton("Open DSA Diagram Studio ->", "outline_purple")
+        b_dsa = AnimatedButton("Open Graphs & Tables Studio ->", "outline_purple")
         b_dsa.clicked.connect(lambda: self.app.show_view("diagrams"))
         hdr.addWidget(b_dsa)
         lay.addLayout(hdr)
@@ -158,7 +158,7 @@ class RenderStudioView(SmoothScrollPage):
 
         note_row = QHBoxLayout()
         note_row.setSpacing(8)
-        b_note = AnimatedButton("Write Quick Note / DSA Markdown", "secondary")
+        b_note = AnimatedButton("Write Quick Note / Markdown", "secondary")
         b_note.clicked.connect(self._open_note_composer)
         b_in_dir = AnimatedButton("Open input_pdfs", "outline_cyan")
         b_in_dir.clicked.connect(lambda: open_path_in_os(self.backend.workspace / "input_pdfs"))
@@ -450,6 +450,8 @@ class RenderStudioView(SmoothScrollPage):
                 self.doc_combo.setCurrentIndex(0)
                 self.output_name_e.setText(f"{docs[0].stem}_handwritten.pdf")
         self.doc_combo.blockSignals(False)
+        if self.doc_combo.lineEdit():
+            self.doc_combo.lineEdit().setCursorPosition(0)
 
         if self.doc_card.badge:
             self.doc_card.badge.update_badge(f"{len(docs)} DOC(S)", "green" if docs else "muted")

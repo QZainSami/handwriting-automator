@@ -55,11 +55,11 @@ class DsaDiagramStudioView(SmoothScrollPage):
         lay = self.page_layout
 
         hdr = QHBoxLayout()
-        t = QLabel("Step 4: DSA Diagram Studio & Copy Guide")
+        t = QLabel("Step 4: Graphs & Tables Studio")
         t.setObjectName("PageTitle")
         hdr.addWidget(t)
         hdr.addStretch(1)
-        b_spec = AnimatedButton("Generate 2-Page DSA Copy Reference PDF", "outline_purple")
+        b_spec = AnimatedButton("Generate 2-Page Visual Copy Guide PDF", "outline_purple")
         b_spec.clicked.connect(self._gen_specimen_pdf)
         hdr.addWidget(b_spec)
         lay.addLayout(hdr)
@@ -68,8 +68,8 @@ class DsaDiagramStudioView(SmoothScrollPage):
         split.setSpacing(14)
 
         card = CardFrame(
-            "Custom Hand-Drawn Diagram Generator",
-            "Render Binary Trees, Directed/Undirected Graphs, Tables & 1D Arrays using your handwriting glyphs.",
+            "Custom Hand-Drawn Graph & Table Generator",
+            "Render Directed/Undirected Graphs, Tables, Trees & Arrays using your handwriting glyphs.",
             accent=Palette.PINK,
         )
 
@@ -138,7 +138,7 @@ class DsaDiagramStudioView(SmoothScrollPage):
         card.body_layout.addStretch(1)
 
         split.addWidget(card, 5)
-        self.preview = ImagePreviewCard("DSA Diagram Preview", min_height=480)
+        self.preview = ImagePreviewCard("Graph & Table Preview", min_height=480)
         split.addWidget(self.preview, 5)
         lay.addLayout(split, 1)
 

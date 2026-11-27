@@ -128,7 +128,7 @@ class HandwritingAutomatorWindow(QMainWindow):
             ("collect", "1. Handwriting & PDFs", "A-Z Sheet + Writings", "pen"),
             ("templates", "2. Blank Templates", "Optional Paper Photos", "layers"),
             ("render", "3. Render Assignment", "Write Out PDF / Docx", "file"),
-            ("diagrams", "4. DSA Diagrams", "Trees, Graphs, Tables", "diagram"),
+            ("diagrams", "4. Graphs & Tables", "Trees, Graphs & Tables", "diagram"),
             ("settings", "Settings & Downloads", "Add Other Option Later", "settings"),
         ]
         self.nav_rail = SlidingNavRail(nav_items, sidebar)

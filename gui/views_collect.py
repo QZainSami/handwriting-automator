@@ -155,7 +155,7 @@ class CollectHandwritingView(SmoothScrollPage):
         row_act.addStretch(1)
         self.cal_card.body_layout.addLayout(row_act)
 
-        b_spec = AnimatedButton("Optional: Generate 2-Page DSA Copy Reference PDF", "outline_purple")
+        b_spec = AnimatedButton("Optional: Generate 2-Page Copy Reference PDF", "outline_purple")
         b_spec.clicked.connect(self._generate_specimen_pdf)
         self.cal_card.body_layout.addWidget(b_spec, 0, Qt.AlignmentFlag.AlignLeft)
 

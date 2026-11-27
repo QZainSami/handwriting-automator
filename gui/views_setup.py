@@ -97,7 +97,7 @@ class WelcomeSetupView(SmoothScrollPage):
             "• Uses 1 calibration photo (A-Z, a-z, 0-9 & symbols)\n"
             "• Ultra-fast CPU rendering (~seconds per notebook page)\n"
             "• Crisp real ink + cursive bridges + paper Multiply blend\n"
-            "• Full DSA Trees, Graphs, Tables & Word .docx support\n"
+            "• Generates handwritten Trees, Graphs, Tables & supports .docx\n"
             "• Lightweight download (~180 MB packages, no large AI weights)"
         )
         desc_a.setWordWrap(True)
@@ -207,7 +207,7 @@ class WelcomeSetupView(SmoothScrollPage):
             "and upload any PDFs/photos containing your handwriting.\n"
             "2. Step 2 — Blank Templates (Optional): Upload photos of your blank notebook pages, or generate clean digital ruled paper.\n"
             "3. Step 3 — Render Assignment: Pick your .docx / .pdf / .txt / .md document and generate photorealistic handwritten pages.\n"
-            "4. Step 4 — DSA Diagrams: Preview and export trees, graphs, tables & arrays in your own handwriting."
+            "4. Step 4 — Graphs & Tables: Preview and export graphs, trees, tables & arrays in your own handwriting."
         )
         road.setWordWrap(True)
         road.setStyleSheet(f"color: {Palette.YELLOW}; line-height: 145%; background: transparent;")
