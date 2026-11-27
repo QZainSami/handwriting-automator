@@ -7,6 +7,7 @@ It supports dual-page Left $\leftrightarrow$ Right notebook pagination, authenti
 ---
 
 ## Table of Contents
+- [Quick Start: Dracula Desktop App (One-Click GUI)](#quick-start-dracula-desktop-app-one-click-gui)
 - [Privacy & Git Hygiene](#privacy--git-hygiene)
 - [Prerequisites & Installation](#prerequisites--installation)
 - [Step 1: Collect Handwriting Data & Train Your Model](#step-1-collect-handwriting-data--train-your-model)
@@ -21,6 +22,22 @@ It supports dual-page Left $\leftrightarrow$ Right notebook pagination, authenti
 - [Project Folder Structure](#project-folder-structure)
 - [Troubleshooting](#troubleshooting)
 - [License](#license)
+
+---
+
+## Quick Start: Dracula Desktop App (One-Click GUI)
+
+Prefer a full **Dracula-themed desktop application** instead of running terminal commands?
+
+1. **Double-click `HandwritingAutomator.exe`** on Windows (or run `Launch_App.bat` / `python app.py` on Windows & Linux).
+2. **Engine Setup Wizard:** On first launch, choose **Option A** (fast lightweight glyph engine, ~180 MB), **Option B** (neural DiffusionPen + TrOCR + PaddleOCR GPU stack & weights), or **Both**. The app automatically sets up `.venv` and downloads everything required for your selection—and you can always download the other option later in **Settings**.
+3. **Guided Step-by-Step Studio:**
+   - **Step 1 — Handwriting & PDFs:** Generates the 100-box `A–Z`, `a–z`, `0–9`, symbols & alternate letter sheet, guides you to photograph it cleanly, extracts your glyphs with preview, and lets you upload PDFs/photos of your handwritten pages for DiffusionPen training.
+   - **Step 2 — Blank Templates (Optional):** Upload photos of your blank notebook pages (`left_*`, `right_*`, optional `cover_page`), or generate clean digital ruled paper in one click.
+   - **Step 3 — Render Assignment:** Pick `.docx`, `.pdf`, `.txt`, or `.md` files (or compose an inline note with DSA tags right inside the app), toggle realism options, and browse rendered pages in the built-in viewer.
+   - **Step 4 — DSA Diagrams:** Interactively preview & export handwritten Trees, Graphs, Tables, and 1D Arrays, plus generate the 2-page visual DSA copy reference PDF.
+
+*(Want to rebuild `HandwritingAutomator.exe` from source? Run `python build_exe.py`.)*
 
 ---
 
@@ -257,6 +274,12 @@ handwriting-automator/
 ├── input_pdfs/                       # INPUT (gitignored): Assignments/documents (.docx, .pdf, .txt) to write
 ├── output_pages/                     # OUTPUT (gitignored): Generated page PNGs & compiled PDFs
 ├── DiffusionPen/                     # DiffusionPen architecture, encoders & checkpoints
+├── gui/                              # Dracula Theme desktop GUI modules (views, theme, backend)
+├── assets/app_icon.ico               # Dracula desktop app icon
+├── app.py                            # Desktop GUI entry point (`python app.py`)
+├── Launch_App.bat                    # One-click Windows launcher
+├── HandwritingAutomator.exe          # Standalone Windows single-file GUI executable
+├── build_exe.py                      # Rebuilds HandwritingAutomator.exe via isolated PyInstaller venv
 ├── setup_glyphs.py                   # 1-page Calibration Sheet PDF generator & perspective glyph extractor
 ├── download_weights.py               # Downloads base DiffusionPen, SD VAE, Canine & TrOCR weights
 ├── 1_prepare_dataset.py              # Crops words, strips ruled lines, & transcribes via TrOCR
@@ -264,7 +287,8 @@ handwriting-automator/
 ├── 3_render_on_template.py           # Main dual-page handwriting renderer & PDF compiler
 ├── dsa_diagram_renderer.py           # Freehand BST tree, graph, table, & array diagram generator
 ├── generate_specimen_pdf.py          # Generates 2-page DSA diagram training reference PDF
-├── requirements.txt
+├── requirements_option_a.txt         # Lightweight Option A dependencies only
+├── requirements.txt                  # Full Option A + Option B dependencies
 └── README.md
 ```
 
