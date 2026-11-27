@@ -1,21 +1,58 @@
 """
-Reusable custom Tkinter widgets styled strictly to the Dracula Theme spec.
+Modern rounded & animated PySide6 UI components for Handwriting Automator.
 """
 
 import os
 import subprocess
 import sys
-import tkinter as tk
 from pathlib import Path
-from tkinter import ttk
+from typing import Optional
 
-from PIL import Image, ImageOps, ImageTk
+from PySide6.QtCore import (
+    Property,
+    QByteArray,
+    QEasingCurve,
+    QPoint,
+    QPropertyAnimation,
+    QRect,
+    QRectF,
+    QSize,
+    Qt,
+    QTimer,
+    QVariantAnimation,
+    Signal,
+)
+from PySide6.QtGui import (
+    QColor,
+    QCursor,
+    QFont,
+    QImageReader,
+    QLinearGradient,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPixmap,
+)
+from PySide6.QtSvg import QSvgRenderer
+from PySide6.QtWidgets import (
+    QDialog,
+    QFrame,
+    QGraphicsOpacityEffect,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QStackedWidget,
+    QVBoxLayout,
+    QWidget,
+)
 
-from gui.theme import Dracula, FONTS
+from gui.theme import MONO_FONT, Palette, UI_FONT
 
 
 def open_path_in_os(path: Path):
-    """Open a file or folder safely using the host OS file manager / viewer."""
+    """Open a file or folder safely using the host OS file manager or default viewer."""
     p = Path(path)
     if not p.exists():
         return
@@ -30,366 +67,779 @@ def open_path_in_os(path: Path):
         pass
 
 
-class DraculaButton(tk.Button):
-    """Crisp flat action button with Dracula semantic variants and hover feedback."""
+_SVG_ICONS = {
+    "zap": '<path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z" stroke="{c}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
+    "pen": '<path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4 12.5-12.5z" stroke="{c}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
+    "layers": '<polygon points="12 2 2 7 12 12 22 7 12 2" stroke="{c}" stroke-width="2" stroke-linejoin="round" fill="none"/><polyline points="2 17 12 22 22 17" stroke="{c}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/><polyline points="2 12 12 17 22 12" stroke="{c}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
+    "file": '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" stroke="{c}" stroke-width="2" stroke-linejoin="round" fill="none"/><polyline points="14 2 14 8 20 8" stroke="{c}" stroke-width="2" stroke-linejoin="round" fill="none"/><line x1="16" y1="13" x2="8" y2="13" stroke="{c}" stroke-width="2" stroke-linecap="round"/><line x1="16" y1="17" x2="8" y2="17" stroke="{c}" stroke-width="2" stroke-linecap="round"/>',
+    "diagram": '<circle cx="12" cy="5" r="3" stroke="{c}" stroke-width="2" fill="none"/><circle cx="6" cy="19" r="3" stroke="{c}" stroke-width="2" fill="none"/><circle cx="18" cy="19" r="3" stroke="{c}" stroke-width="2" fill="none"/><line x1="10.5" y1="7.6" x2="7.5" y2="16.4" stroke="{c}" stroke-width="2"/><line x1="13.5" y1="7.6" x2="16.5" y2="16.4" stroke="{c}" stroke-width="2"/>',
+    "settings": '<circle cx="12" cy="12" r="3" stroke="{c}" stroke-width="2" fill="none"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" stroke="{c}" stroke-width="1.8" fill="none"/>',
+    "folder": '<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" stroke="{c}" stroke-width="2" stroke-linejoin="round" fill="none"/>',
+    "zoom": '<circle cx="11" cy="11" r="7" stroke="{c}" stroke-width="2" fill="none"/><line x1="21" y1="21" x2="16.65" y2="16.65" stroke="{c}" stroke-width="2" stroke-linecap="round"/><line x1="11" y1="8" x2="11" y2="14" stroke="{c}" stroke-width="2" stroke-linecap="round"/><line x1="8" y1="11" x2="14" y2="11" stroke="{c}" stroke-width="2" stroke-linecap="round"/>',
+}
+
+
+def render_svg_pixmap(name: str, color: str = Palette.FOREGROUND, size: int = 18) -> QPixmap:
+    """Render an anti-aliased inline SVG icon into a sharp QPixmap."""
+    inner = _SVG_ICONS.get(name, _SVG_ICONS["zap"]).format(c=color)
+    svg_xml = f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">{inner}</svg>'
+    renderer = QSvgRenderer(QByteArray(svg_xml.encode("utf-8")))
+    pm = QPixmap(size, size)
+    pm.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pm)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    renderer.render(painter)
+    painter.end()
+    return pm
+
+
+class AnimatedButton(QPushButton):
+    """Smooth anti-aliased rounded button with GPU-smooth color hover & tactile press transitions."""
 
     VARIANTS = {
-        "primary": (Dracula.PURPLE, Dracula.DARK_TEXT, "#CFA9FF", Dracula.DARK_TEXT),
-        "success": (Dracula.GREEN, Dracula.DARK_TEXT, "#72FF9B", Dracula.DARK_TEXT),
-        "cyan": (Dracula.CYAN, Dracula.DARK_TEXT, "#A8F0FF", Dracula.DARK_TEXT),
-        "orange": (Dracula.ORANGE, Dracula.DARK_TEXT, "#FFC88A", Dracula.DARK_TEXT),
-        "danger": (Dracula.RED, Dracula.FOREGROUND, "#FF7777", Dracula.FOREGROUND),
-        "secondary": (Dracula.CURRENT_LINE, Dracula.FOREGROUND, "#555970", Dracula.CYAN),
-        "ghost": (Dracula.SURFACE, Dracula.FOREGROUND, Dracula.CURRENT_LINE, Dracula.PINK),
-        "outline_cyan": (Dracula.SIDEBAR, Dracula.CYAN, Dracula.CURRENT_LINE, Dracula.CYAN),
-        "outline_purple": (Dracula.SIDEBAR, Dracula.PURPLE, Dracula.CURRENT_LINE, Dracula.PURPLE),
+        "primary": ("#BD93F9", "#1D1F28", "#CAA8FF", "#BD93F9", "#E0CCFF"),
+        "success": ("#50FA7B", "#1D1F28", "#6DFF94", "#50FA7B", "#9EFFB8"),
+        "cyan": ("#8BE9FD", "#1D1F28", "#A6F0FF", "#8BE9FD", "#C5F5FF"),
+        "orange": ("#FFB86C", "#1D1F28", "#FFC98E", "#FFB86C", "#FFDDB3"),
+        "danger": ("#FF5555", "#F8F8F2", "#FF7373", "#FF5555", "#FF9A9A"),
+        "secondary": ("#44475A", "#F8F8F2", "#545870", "#6272A4", "#8BE9FD"),
+        "outline_cyan": ("#21222C", "#8BE9FD", "#2E3346", "#8BE9FD", "#A6F0FF"),
+        "outline_purple": ("#21222C", "#BD93F9", "#302D47", "#BD93F9", "#D7BBFF"),
+        "ghost": ("#2F3241", "#F8F8F2", "#3D4155", "#44475A", "#6272A4"),
     }
 
-    def __init__(self, master, text: str, command=None, variant: str = "primary", **kwargs):
-        bg, fg, h_bg, h_fg = self.VARIANTS.get(variant, self.VARIANTS["primary"])
-        self._base_bg = bg
-        self._base_fg = fg
-        self._hover_bg = h_bg
-        self._hover_fg = h_fg
+    def __init__(self, text: str, variant: str = "primary", compact: bool = False, parent=None):
+        super().__init__(text, parent)
+        self._variant = variant
+        self._compact = compact
+        self._hover_t = 0.0
+        self._pressed = False
+        self._radius = 9 if compact else 11
+        self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.setMinimumHeight(31 if compact else 37)
+        self.setFont(QFont(UI_FONT, 9 if compact else 10, QFont.Weight.DemiBold))
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
 
-        defaults = {
-            "text": text,
-            "command": command,
-            "font": FONTS["h3"],
-            "bg": bg,
-            "fg": fg,
-            "activebackground": h_bg,
-            "activeforeground": h_fg,
-            "disabledforeground": Dracula.COMMENT,
-            "relief": "flat",
-            "bd": 0,
-            "padx": 14,
-            "pady": 8,
-            "cursor": "hand2",
-            "highlightthickness": 1,
-            "highlightbackground": Dracula.COMMENT if "outline" in variant or variant == "secondary" else bg,
-            "highlightcolor": Dracula.PURPLE,
-        }
-        defaults.update(kwargs)
-        super().__init__(master, **defaults)
-        self.bind("<Enter>", self._on_enter)
-        self.bind("<Leave>", self._on_leave)
+        pad_x = 24 if compact else 30
+        fm_w = self.fontMetrics().horizontalAdvance(text) + pad_x
+        self.setMinimumWidth(max(72 if compact else 96, fm_w))
 
-    def _on_enter(self, _evt=None):
-        if str(self["state"]) != "disabled":
-            self.configure(bg=self._hover_bg, fg=self._hover_fg)
+        self._anim = QVariantAnimation(self)
+        self._anim.setDuration(150)
+        self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._anim.valueChanged.connect(self._on_anim)
 
-    def _on_leave(self, _evt=None):
-        self.configure(bg=self._base_bg, fg=self._base_fg)
+    def _on_anim(self, val):
+        self._hover_t = float(val)
+        self.update()
 
     def set_variant(self, variant: str):
-        bg, fg, h_bg, h_fg = self.VARIANTS.get(variant, self.VARIANTS["primary"])
-        self._base_bg, self._base_fg, self._hover_bg, self._hover_fg = bg, fg, h_bg, h_fg
-        self.configure(bg=bg, fg=fg, activebackground=h_bg, activeforeground=h_fg)
+        self._variant = variant
+        self.update()
 
+    def enterEvent(self, event):
+        if self.isEnabled():
+            self._anim.stop()
+            self._anim.setStartValue(self._hover_t)
+            self._anim.setEndValue(1.0)
+            self._anim.start()
+        super().enterEvent(event)
 
-class DraculaBadge(tk.Label):
-    """Compact Dracula status badge pill."""
+    def leaveEvent(self, event):
+        self._anim.stop()
+        self._anim.setStartValue(self._hover_t)
+        self._anim.setEndValue(0.0)
+        self._anim.start()
+        super().leaveEvent(event)
 
-    def __init__(self, master, text: str, tone: str = "comment", **kwargs):
-        bg, fg = self._colors_for_tone(tone)
-        super().__init__(
-            master,
-            text=text,
-            bg=bg,
-            fg=fg,
-            font=FONTS["badge"],
-            padx=9,
-            pady=3,
-            **kwargs,
-        )
+    def mousePressEvent(self, event):
+        self._pressed = True
+        self.update()
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        self._pressed = False
+        self.update()
+        super().mouseReleaseEvent(event)
 
     @staticmethod
-    def _colors_for_tone(tone: str):
-        mapping = {
-            "green": (Dracula.CURRENT_LINE, Dracula.GREEN),
-            "cyan": (Dracula.CURRENT_LINE, Dracula.CYAN),
-            "purple": (Dracula.CURRENT_LINE, Dracula.PURPLE),
-            "pink": (Dracula.CURRENT_LINE, Dracula.PINK),
-            "orange": (Dracula.CURRENT_LINE, Dracula.ORANGE),
-            "yellow": (Dracula.CURRENT_LINE, Dracula.YELLOW),
-            "red": (Dracula.CURRENT_LINE, Dracula.RED),
-            "comment": (Dracula.SIDEBAR, Dracula.COMMENT),
-        }
-        return mapping.get(tone, mapping["comment"])
+    def _lerp_color(c1: QColor, c2: QColor, t: float) -> QColor:
+        return QColor(
+            int(c1.red() + (c2.red() - c1.red()) * t),
+            int(c1.green() + (c2.green() - c1.green()) * t),
+            int(c1.blue() + (c2.blue() - c1.blue()) * t),
+            int(c1.alpha() + (c2.alpha() - c1.alpha()) * t),
+        )
 
-    def update_badge(self, text: str, tone: str = "comment"):
-        bg, fg = self._colors_for_tone(tone)
-        self.configure(text=text, bg=bg, fg=fg)
+    def paintEvent(self, event):
+        bg_hex, fg_hex, h_bg_hex, bd_hex, h_bd_hex = self.VARIANTS.get(self._variant, self.VARIANTS["primary"])
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+        rect = QRectF(self.rect()).adjusted(1.0, 1.0, -1.0, -1.0)
+        if self._pressed and self.isEnabled():
+            rect = rect.adjusted(0.8, 0.8, -0.8, -0.8)
+
+        if not self.isEnabled():
+            bg = QColor("#292B37")
+            bd = QColor("#3A3D4E")
+            fg = QColor("#6272A4")
+        else:
+            t = self._hover_t
+            bg = self._lerp_color(QColor(bg_hex), QColor(h_bg_hex), t)
+            bd = self._lerp_color(QColor(bd_hex), QColor(h_bd_hex), t)
+            if self._pressed:
+                bg = bg.darker(108)
+            fg = QColor(fg_hex)
+
+        painter.setPen(QPen(bd, 1.2))
+        painter.setBrush(bg)
+        painter.drawRoundedRect(rect, self._radius, self._radius)
+
+        painter.setPen(fg)
+        painter.setFont(self.font())
+        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, self.text())
 
 
-class DraculaCard(tk.Frame):
-    """Elevated Dracula surface panel with optional header title & status badge."""
+class StatusBadge(QLabel):
+    """Smooth rounded status pill badge."""
+
+    TONES = {
+        "green": ("#21382D", Palette.GREEN, "#34684B"),
+        "cyan": ("#21313D", Palette.CYAN, "#336A7E"),
+        "purple": ("#2D2742", Palette.PURPLE, "#594488"),
+        "pink": ("#3A2438", Palette.PINK, "#763D6E"),
+        "orange": ("#3B2E24", Palette.ORANGE, "#7C5B3C"),
+        "yellow": ("#383623", Palette.YELLOW, "#706B3E"),
+        "red": ("#3D2227", Palette.RED, "#7A3A43"),
+        "muted": ("#252734", Palette.MUTED_TEXT, "#3E4257"),
+    }
+
+    def __init__(self, text: str, tone: str = "muted", parent=None):
+        super().__init__(text, parent)
+        self.setFont(QFont(UI_FONT, 8, QFont.Weight.Bold))
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.update_badge(text, tone)
+
+    def update_badge(self, text: str, tone: str = "muted"):
+        bg, fg, bd = self.TONES.get(tone, self.TONES["muted"])
+        self.setText(text)
+        self.setStyleSheet(
+            f"background-color: {bg}; color: {fg}; border: 1px solid {bd}; "
+            f"border-radius: 11px; padding: 3px 10px; font-weight: 700; font-size: 8pt;"
+        )
+
+
+class AnimatedToggle(QWidget):
+    """Smooth spring-interpolated toggle switch with anti-aliased pill track and thumb."""
+
+    toggled = Signal(bool)
+
+    def __init__(self, label: str, checked: bool = False, subtitle: str = "", parent=None):
+        super().__init__(parent)
+        self._checked = bool(checked)
+        self._pos = 1.0 if self._checked else 0.0
+        self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.setMinimumHeight(29 if not subtitle else 42)
+
+        self._anim = QPropertyAnimation(self, b"thumb_pos", self)
+        self._anim.setDuration(190)
+        self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 3, 0, 3)
+        lay.setSpacing(12)
+
+        self._switch_box = _SwitchPaintBox(self)
+        lay.addWidget(self._switch_box, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        text_col = QVBoxLayout()
+        text_col.setContentsMargins(0, 0, 0, 0)
+        text_col.setSpacing(1)
+        self._lbl = QLabel(label)
+        self._lbl.setFont(QFont(UI_FONT, 9.5))
+        self._lbl.setStyleSheet(f"color: {Palette.FOREGROUND}; background: transparent;")
+        self._lbl.setWordWrap(True)
+        text_col.addWidget(self._lbl)
+        if subtitle:
+            sub = QLabel(subtitle)
+            sub.setFont(QFont(MONO_FONT, 8))
+            sub.setStyleSheet(f"color: {Palette.MUTED_TEXT}; background: transparent;")
+            sub.setWordWrap(True)
+            text_col.addWidget(sub)
+
+        lay.addLayout(text_col, 1)
+
+    def get_thumb_pos(self) -> float:
+        return self._pos
+
+    def set_thumb_pos(self, val: float):
+        self._pos = float(val)
+        self._switch_box.update()
+
+    thumb_pos = Property(float, get_thumb_pos, set_thumb_pos)
+
+    def isChecked(self) -> bool:
+        return self._checked
+
+    def setChecked(self, val: bool, animate: bool = True):
+        val = bool(val)
+        if val == self._checked:
+            return
+        self._checked = val
+        target = 1.0 if val else 0.0
+        self._anim.stop()
+        if animate:
+            self._anim.setStartValue(self._pos)
+            self._anim.setEndValue(target)
+            self._anim.start()
+        else:
+            self._pos = target
+            self._switch_box.update()
+        self.toggled.emit(self._checked)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.setChecked(not self._checked, animate=True)
+        super().mouseReleaseEvent(event)
+
+
+class _SwitchPaintBox(QWidget):
+    def __init__(self, owner: AnimatedToggle):
+        super().__init__(owner)
+        self._owner = owner
+        self.setFixedSize(46, 24)
+
+    def paintEvent(self, event):
+        t = self._owner._pos
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+        c_off = QColor(Palette.CURRENT_LINE)
+        c_on = QColor(Palette.GREEN)
+        track_col = AnimatedButton._lerp_color(c_off, c_on, t)
+        bd_off = QColor(Palette.COMMENT)
+        bd_col = AnimatedButton._lerp_color(bd_off, c_on, t)
+
+        painter.setPen(QPen(bd_col, 1.2))
+        painter.setBrush(track_col)
+        painter.drawRoundedRect(QRectF(1, 1, 44, 22), 11, 11)
+
+        # Thumb circle
+        knob_x = 4.0 + t * 22.0
+        knob_col = AnimatedButton._lerp_color(QColor(Palette.FOREGROUND), QColor(Palette.DARK_TEXT), t)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(knob_col)
+        painter.drawEllipse(QRectF(knob_x, 3.5, 17, 17))
+
+
+class CardFrame(QFrame):
+    """Elevated rounded surface card with header, optional pill badge, and clean body layout."""
 
     def __init__(
         self,
-        master,
         title: str = "",
         subtitle: str = "",
-        accent: str = Dracula.PURPLE,
+        accent: str = Palette.PURPLE,
         badge_text: str = "",
         badge_tone: str = "cyan",
-        bg: str = Dracula.SURFACE,
-        **kwargs,
+        parent=None,
     ):
-        super().__init__(
-            master,
-            bg=bg,
-            highlightbackground=Dracula.BORDER,
-            highlightthickness=1,
-            padx=16,
-            pady=14,
-            **kwargs,
-        )
-        self.card_bg = bg
-        self.badge = None
+        super().__init__(parent)
+        self.setObjectName("CardFrame")
+        self.body_layout = QVBoxLayout(self)
+        self.body_layout.setContentsMargins(16, 13, 16, 13)
+        self.body_layout.setSpacing(8)
 
+        self.badge: Optional[StatusBadge] = None
         if title or badge_text:
-            header = tk.Frame(self, bg=bg)
-            header.pack(fill="x", pady=(0, 8 if subtitle else 10))
-
+            hdr = QHBoxLayout()
+            hdr.setSpacing(8)
             if title:
-                dot = tk.Label(header, text="●", fg=accent, bg=bg, font=FONTS["h3"])
-                dot.pack(side="left", padx=(0, 6))
-                tk.Label(header, text=title, fg=Dracula.FOREGROUND, bg=bg, font=FONTS["h2"]).pack(side="left")
-
+                dot = QLabel("●")
+                dot.setStyleSheet(f"color: {accent}; font-size: 11pt; background: transparent;")
+                hdr.addWidget(dot)
+                title_lbl = QLabel(title)
+                title_lbl.setObjectName("CardTitle")
+                title_lbl.setStyleSheet("background: transparent;")
+                hdr.addWidget(title_lbl)
+            hdr.addStretch(1)
             if badge_text:
-                self.badge = DraculaBadge(header, text=badge_text, tone=badge_tone)
-                self.badge.pack(side="right")
+                self.badge = StatusBadge(badge_text, badge_tone)
+                hdr.addWidget(self.badge)
+            self.body_layout.addLayout(hdr)
 
         if subtitle:
-            sub_lbl = tk.Label(
-                self,
-                text=subtitle,
-                fg=Dracula.COMMENT,
-                bg=bg,
-                font=FONTS["small"],
-                justify="left",
-                wraplength=420,
-                anchor="w",
-            )
-            sub_lbl.pack(fill="x", pady=(0, 10))
-            self.bind("<Configure>", lambda e, l=sub_lbl: l.configure(wraplength=max(220, e.width - 36)), add="+")
+            sub = QLabel(subtitle)
+            sub.setObjectName("MutedText")
+            sub.setWordWrap(True)
+            sub.setStyleSheet(f"color: {Palette.MUTED_TEXT}; background: transparent;")
+            self.body_layout.addWidget(sub)
 
 
-class DraculaToggle(tk.Frame):
-    """Smooth Canvas-rendered toggle switch bound to a BooleanVar."""
+class ShimmerProgressBar(QWidget):
+    """Smooth 60fps animated glowing indeterminate pill progress bar."""
 
-    def __init__(self, master, text: str, variable: tk.BooleanVar, subtitle: str = "", bg: str = Dracula.SURFACE, command=None):
-        super().__init__(master, bg=bg)
-        self.var = variable
-        self.command = command
-        self._bg = bg
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(170, 8)
+        self._phase = 0.0
+        self._running = False
+        self._timer = QTimer(self)
+        self._timer.setInterval(16)
+        self._timer.timeout.connect(self._tick)
 
-        row = tk.Frame(self, bg=bg, cursor="hand2")
-        row.pack(fill="x", pady=3)
+    def start(self):
+        self._running = True
+        self.show()
+        if not self._timer.isActive():
+            self._timer.start()
 
-        self.canvas = tk.Canvas(row, width=42, height=22, bg=bg, highlightthickness=0, bd=0, cursor="hand2")
-        self.canvas.pack(side="left", padx=(0, 10), pady=1)
+    def stop(self):
+        self._running = False
+        self._timer.stop()
+        self.hide()
 
-        text_box = tk.Frame(row, bg=bg, cursor="hand2")
-        text_box.pack(side="left", fill="x", expand=True)
-        lbl = tk.Label(text_box, text=text, fg=Dracula.FOREGROUND, bg=bg, font=FONTS["body"], anchor="w", cursor="hand2")
-        lbl.pack(fill="x")
-        if subtitle:
-            sub = tk.Label(
-                text_box,
-                text=subtitle,
-                fg=Dracula.COMMENT,
-                bg=bg,
-                font=FONTS["mono_small"],
-                anchor="w",
-                cursor="hand2",
-            )
-            sub.pack(fill="x")
-            sub.bind("<Button-1>", self._toggle)
+    def _tick(self):
+        self._phase = (self._phase + 0.025) % 1.0
+        self.update()
 
-        for widget in (row, self.canvas, text_box, lbl):
-            widget.bind("<Button-1>", self._toggle)
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        rect = QRectF(self.rect())
 
-        self.var.trace_add("write", lambda *_: self._draw())
-        self._draw()
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(Palette.SIDEBAR))
+        painter.drawRoundedRect(rect, 4, 4)
 
-    def _toggle(self, _evt=None):
-        self.var.set(not self.var.get())
-        if self.command:
-            self.command()
-
-    def _draw(self):
-        self.canvas.delete("all")
-        on = bool(self.var.get())
-        track_color = Dracula.GREEN if on else Dracula.CURRENT_LINE
-        border_color = Dracula.GREEN if on else Dracula.COMMENT
-        knob_color = Dracula.DARK_TEXT if on else Dracula.FOREGROUND
-        # Pill outline
-        self.canvas.create_oval(2, 2, 20, 20, fill=track_color, outline=border_color, width=1)
-        self.canvas.create_oval(22, 2, 40, 20, fill=track_color, outline=border_color, width=1)
-        self.canvas.create_rectangle(11, 2, 31, 20, fill=track_color, outline=track_color)
-        self.canvas.create_line(11, 2, 31, 2, fill=border_color)
-        self.canvas.create_line(11, 20, 31, 20, fill=border_color)
-        # Knob
-        kx = 24 if on else 4
-        self.canvas.create_oval(kx, 4, kx + 14, 18, fill=knob_color, outline="")
-
-
-class DraculaEntry(tk.Entry):
-    """Dark Dracula text entry field with Cyan/Purple focus highlight."""
-
-    def __init__(self, master, **kwargs):
-        defaults = {
-            "bg": Dracula.SIDEBAR,
-            "fg": Dracula.FOREGROUND,
-            "insertbackground": Dracula.CYAN,
-            "selectbackground": Dracula.CURRENT_LINE,
-            "selectforeground": Dracula.CYAN,
-            "relief": "flat",
-            "bd": 6,
-            "highlightthickness": 1,
-            "highlightbackground": Dracula.COMMENT,
-            "highlightcolor": Dracula.PURPLE,
-            "font": FONTS["body"],
-        }
-        defaults.update(kwargs)
-        super().__init__(master, **defaults)
-
-
-class ScrollableFrame(tk.Frame):
-    """Dracula vertical scroll container supporting smooth mousewheel scrolling."""
-
-    def __init__(self, master, bg: str = Dracula.BACKGROUND, **kwargs):
-        super().__init__(master, bg=bg, **kwargs)
-        self.canvas = tk.Canvas(self, bg=bg, highlightthickness=0, bd=0)
-        self.scrollbar = ttk.Scrollbar(
-            self, orient="vertical", command=self.canvas.yview, style="Dracula.Vertical.TScrollbar"
-        )
-        self.inner = tk.Frame(self.canvas, bg=bg)
-
-        self._window_id = self.canvas.create_window((0, 0), window=self.inner, anchor="nw")
-        self.canvas.configure(yscrollcommand=self.scrollbar.set)
-
-        self.canvas.pack(side="left", fill="both", expand=True)
-        self.scrollbar.pack(side="right", fill="y")
-
-        self.inner.bind("<Configure>", self._on_inner_configure)
-        self.canvas.bind("<Configure>", self._on_canvas_configure)
-        self._bind_wheel(self.canvas)
-        self._bind_wheel(self.inner)
-
-    def _on_inner_configure(self, _evt=None):
-        self.canvas.configure(scrollregion=self.canvas.bbox("all"))
-
-    def _on_canvas_configure(self, evt):
-        self.canvas.itemconfigure(self._window_id, width=evt.width)
-
-    def _bind_wheel(self, widget):
-        widget.bind("<Enter>", lambda _e: self.canvas.bind_all("<MouseWheel>", self._on_mousewheel))
-        widget.bind("<Leave>", lambda _e: self.canvas.unbind_all("<MouseWheel>"))
-
-    def _on_mousewheel(self, event):
-        if not self.winfo_exists():
+        if not self._running:
             return
-        # Only scroll if content exceeds viewport height
-        bbox = self.canvas.bbox("all")
-        if bbox and (bbox[3] - bbox[1]) > self.canvas.winfo_height():
-            self.canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
+
+        w = rect.width()
+        seg_w = w * 0.45
+        sx = (w + seg_w) * self._phase - seg_w
+        grad = QLinearGradient(sx, 0, sx + seg_w, 0)
+        grad.setColorAt(0.0, QColor(Palette.PURPLE))
+        grad.setColorAt(0.5, QColor(Palette.PINK))
+        grad.setColorAt(1.0, QColor(Palette.CYAN))
+
+        path = QPainterPath()
+        path.addRoundedRect(rect, 4, 4)
+        painter.setClipPath(path)
+        painter.setBrush(grad)
+        painter.drawRoundedRect(QRectF(sx, 0, seg_w, rect.height()), 4, 4)
 
 
-class ImagePreviewPane(tk.Frame):
-    """High-DPI EXIF-aware image preview widget with file metadata & external viewer link."""
+class SmoothScrollPage(QScrollArea):
+    """Clean vertical scroll page with transparent background and modern rounded scrollbar."""
 
-    def __init__(self, master, title: str = "Preview", height: int = 320, bg: str = Dracula.SIDEBAR):
-        super().__init__(master, bg=bg, highlightbackground=Dracula.BORDER, highlightthickness=1)
-        self._photo = None
-        self._current_path: Path | None = None
-        self._pref_height = height
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWidgetResizable(True)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.container = QWidget()
+        self.container.setStyleSheet(f"background-color: {Palette.BACKGROUND};")
+        self.page_layout = QVBoxLayout(self.container)
+        self.page_layout.setContentsMargins(24, 16, 24, 16)
+        self.page_layout.setSpacing(12)
+        self.setWidget(self.container)
 
-        top = tk.Frame(self, bg=Dracula.CURRENT_LINE, padx=10, pady=6)
-        top.pack(fill="x")
-        self.title_lbl = tk.Label(top, text=title, fg=Dracula.FOREGROUND, bg=Dracula.CURRENT_LINE, font=FONTS["h3"])
-        self.title_lbl.pack(side="left")
 
-        self.meta_lbl = tk.Label(top, text="", fg=Dracula.CYAN, bg=Dracula.CURRENT_LINE, font=FONTS["mono_small"])
-        self.meta_lbl.pack(side="left", padx=(10, 0))
+class AnimatedStackedWidget(QStackedWidget):
+    """Smooth fade + gentle subtle slide view switcher."""
 
-        self.open_btn = DraculaButton(
-            top,
-            text="Open File",
-            variant="outline_cyan",
-            font=FONTS["badge"],
-            padx=8,
-            pady=2,
-            command=self._open_current,
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._anim: Optional[QPropertyAnimation] = None
+        self._effect: Optional[QGraphicsOpacityEffect] = None
+
+    def setCurrentIndexAnimated(self, index: int):
+        if index == self.currentIndex():
+            return
+        if self._anim is not None:
+            self._anim.stop()
+            if self._effect:
+                self._effect.setOpacity(1.0)
+
+        super().setCurrentIndex(index)
+        w = self.currentWidget()
+        if w is None:
+            return
+
+        effect = QGraphicsOpacityEffect(w)
+        w.setGraphicsEffect(effect)
+        self._effect = effect
+
+        anim = QPropertyAnimation(effect, b"opacity", self)
+        anim.setDuration(190)
+        anim.setStartValue(0.15)
+        anim.setEndValue(1.0)
+        anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+
+        def cleanup():
+            if w is not None:
+                w.setGraphicsEffect(None)
+            self._effect = None
+            self._anim = None
+
+        anim.finished.connect(cleanup)
+        self._anim = anim
+        anim.start()
+
+
+class _RoundedImageCanvas(QWidget):
+    """Draws an EXIF-oriented QPixmap clipped to smooth rounded corners."""
+
+    clicked = Signal()
+
+    def __init__(self, empty_msg: str = "No preview available yet.", parent=None):
+        super().__init__(parent)
+        self._empty_msg = empty_msg
+        self._pixmap: Optional[QPixmap] = None
+        self._path: Optional[Path] = None
+        self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.setMinimumHeight(240)
+
+    def set_empty(self, msg: str):
+        self._pixmap = None
+        self._path = None
+        self._empty_msg = msg
+        self.update()
+
+    def set_image(self, path: Path):
+        p = Path(path)
+        if not p.exists():
+            self.set_empty("File not found.")
+            return
+        reader = QImageReader(str(p))
+        reader.setAutoTransform(True)
+        img = reader.read()
+        if img.isNull():
+            self.set_empty(f"Unable to decode {p.name}")
+            return
+        self._path = p
+        self._pixmap = QPixmap.fromImage(img)
+        self.update()
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self._pixmap is not None:
+            self.clicked.emit()
+        super().mouseReleaseEvent(event)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+
+        outer = QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        painter.setPen(QPen(QColor(Palette.BORDER), 1.0))
+        painter.setBrush(QColor(Palette.SIDEBAR))
+        painter.drawRoundedRect(outer, 12, 12)
+
+        if self._pixmap is None or self._pixmap.isNull():
+            painter.setPen(QColor(Palette.MUTED_TEXT))
+            painter.setFont(QFont(UI_FONT, 10))
+            painter.drawText(outer.adjusted(20, 20, -20, -20), Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, self._empty_msg)
+            return
+
+        inner = outer.adjusted(8, 8, -8, -8)
+        scaled = self._pixmap.scaled(
+            int(inner.width()),
+            int(inner.height()),
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
         )
-        self.open_btn.pack(side="right")
+        tx = inner.x() + (inner.width() - scaled.width()) / 2.0
+        ty = inner.y() + (inner.height() - scaled.height()) / 2.0
+        target = QRectF(tx, ty, scaled.width(), scaled.height())
 
-        self.canvas = tk.Canvas(self, height=height, bg=Dracula.SIDEBAR, highlightthickness=0, bd=0)
-        self.canvas.pack(fill="both", expand=True, padx=8, pady=8)
-        self.canvas.bind("<Configure>", lambda _e: self._render_current())
+        clip = QPainterPath()
+        clip.addRoundedRect(target, 9, 9)
+        painter.setClipPath(clip)
+        painter.drawPixmap(target.toRect(), scaled)
 
-        self._empty_text = "No preview available yet."
-        self._render_current()
+
+class ImageZoomDialog(QDialog):
+    """Smooth rounded modal lightbox for inspecting full-resolution pages and glyphs."""
+
+    def __init__(self, image_path: Path, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(f"Preview — {image_path.name}")
+        self.resize(980, 760)
+        self.setStyleSheet(f"background-color: {Palette.BACKGROUND}; color: {Palette.FOREGROUND};")
+        self._zoom = 1.0
+        self._raw_pm = QPixmap()
+
+        reader = QImageReader(str(image_path))
+        reader.setAutoTransform(True)
+        img = reader.read()
+        if not img.isNull():
+            self._raw_pm = QPixmap.fromImage(img)
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(16, 14, 16, 14)
+        lay.setSpacing(10)
+
+        bar = QHBoxLayout()
+        info = QLabel(f"{image_path.name}  ({self._raw_pm.width()}×{self._raw_pm.height()}px)")
+        info.setStyleSheet(f"color: {Palette.CYAN}; font-family: '{MONO_FONT}', monospace; font-size: 9.5pt;")
+        bar.addWidget(info)
+        bar.addStretch(1)
+
+        for lbl, factor in [("Fit", 0.0), ("75%", 0.75), ("100%", 1.0), ("Zoom -", -0.2), ("Zoom +", 0.2)]:
+            btn = AnimatedButton(lbl, "secondary", compact=True)
+            btn.clicked.connect(lambda _c=False, f=factor: self._set_zoom(f))
+            bar.addWidget(btn)
+
+        open_btn = AnimatedButton("Open External", "outline_cyan", compact=True)
+        open_btn.clicked.connect(lambda: open_path_in_os(image_path))
+        bar.addWidget(open_btn)
+        lay.addLayout(bar)
+
+        self._scroll = QScrollArea()
+        self._scroll.setWidgetResizable(True)
+        self._img_lbl = QLabel()
+        self._img_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._img_lbl.setStyleSheet(f"background-color: {Palette.SIDEBAR}; border-radius: 12px;")
+        self._scroll.setWidget(self._img_lbl)
+        lay.addWidget(self._scroll, 1)
+
+        self._set_zoom(0.0)
+
+    def _set_zoom(self, factor: float):
+        if self._raw_pm.isNull():
+            return
+        if factor == 0.0:
+            vw = max(400, self._scroll.viewport().width() - 24)
+            vh = max(400, self._scroll.viewport().height() - 24)
+            scaled = self._raw_pm.scaled(vw, vh, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+            self._zoom = scaled.width() / float(max(1, self._raw_pm.width()))
+        else:
+            self._zoom = factor if factor > 0.3 else max(0.15, min(3.0, self._zoom + factor))
+            nw = max(40, int(self._raw_pm.width() * self._zoom))
+            nh = max(40, int(self._raw_pm.height() * self._zoom))
+            scaled = self._raw_pm.scaled(nw, nh, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+        self._img_lbl.setPixmap(scaled)
+
+
+class ImagePreviewCard(QFrame):
+    """High-DPI EXIF-aware rounded image preview card with zoom lightbox & external opener."""
+
+    def __init__(self, title: str = "Preview", min_height: int = 320, parent=None):
+        super().__init__(parent)
+        self.setObjectName("CardFrame")
+        self._current_path: Optional[Path] = None
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(14, 12, 14, 14)
+        lay.setSpacing(10)
+
+        hdr = QHBoxLayout()
+        hdr.setSpacing(8)
+        self.title_lbl = QLabel(title)
+        self.title_lbl.setObjectName("CardTitle")
+        self.title_lbl.setStyleSheet("background: transparent;")
+        hdr.addWidget(self.title_lbl)
+
+        self.meta_lbl = QLabel("")
+        self.meta_lbl.setStyleSheet(f"color: {Palette.CYAN}; font-family: '{MONO_FONT}', monospace; font-size: 8.5pt; background: transparent;")
+        hdr.addWidget(self.meta_lbl)
+        hdr.addStretch(1)
+
+        self.zoom_btn = AnimatedButton("Zoom", "ghost", compact=True)
+        self.zoom_btn.clicked.connect(self._open_zoom)
+        hdr.addWidget(self.zoom_btn)
+
+        self.open_btn = AnimatedButton("Open File", "outline_cyan", compact=True)
+        self.open_btn.clicked.connect(self._open_current)
+        hdr.addWidget(self.open_btn)
+        lay.addLayout(hdr)
+
+        self.canvas = _RoundedImageCanvas()
+        self.canvas.setMinimumHeight(min_height)
+        self.canvas.clicked.connect(self._open_zoom)
+        lay.addWidget(self.canvas, 1)
 
     def set_empty_message(self, msg: str):
         self._current_path = None
-        self._empty_text = msg
-        self.meta_lbl.configure(text="")
-        self._render_current()
+        self.meta_lbl.setText("")
+        self.canvas.set_empty(msg)
 
-    def load_image(self, image_path: Path, subtitle: str = ""):
+    def load_image(self, image_path: Optional[Path], subtitle: str = ""):
         p = Path(image_path) if image_path else None
         if not p or not p.exists():
             self.set_empty_message("File not found yet.")
             return
         self._current_path = p
-        p_name = p.name if len(p.name) <= 26 else f"...{p.name[-23:]}"
-        try:
-            with Image.open(p) as im:
-                self.meta_lbl.configure(text=subtitle or f"{p_name} ({im.width}×{im.height})")
-        except Exception:
-            self.meta_lbl.configure(text=p_name)
-        self._render_current()
+        short_n = p.name if len(p.name) <= 24 else f"...{p.name[-21:]}"
+        self.meta_lbl.setText(subtitle or short_n)
+        self.canvas.set_image(p)
 
-    def _render_current(self):
-        self.canvas.delete("all")
-        cw = max(120, self.canvas.winfo_width())
-        ch = max(120, self.canvas.winfo_height())
-
-        if self._current_path is None or not self._current_path.exists():
-            self.canvas.create_text(
-                cw // 2,
-                ch // 2,
-                text=self._empty_text,
-                fill=Dracula.COMMENT,
-                font=FONTS["body"],
-                justify="center",
-                width=max(200, cw - 40),
-            )
-            return
-
-        try:
-            with Image.open(self._current_path) as im:
-                im = ImageOps.exif_transpose(im).convert("RGB")
-                scale = min((cw - 12) / float(im.width), (ch - 12) / float(im.height), 1.0)
-                nw = max(1, int(im.width * scale))
-                nh = max(1, int(im.height * scale))
-                resized = im.resize((nw, nh), Image.Resampling.LANCZOS)
-                self._photo = ImageTk.PhotoImage(resized)
-                self.canvas.create_image(cw // 2, ch // 2, image=self._photo, anchor="center")
-        except Exception as exc:
-            self.canvas.create_text(
-                cw // 2,
-                ch // 2,
-                text=f"Unable to preview {self._current_path.name}:\n{exc}",
-                fill=Dracula.RED,
-                font=FONTS["small"],
-                justify="center",
-            )
+    def _open_zoom(self):
+        if self._current_path and self._current_path.exists():
+            dlg = ImageZoomDialog(self._current_path, self)
+            dlg.exec()
 
     def _open_current(self):
         if self._current_path and self._current_path.exists():
             open_path_in_os(self._current_path)
+
+
+class SideNavButton(QWidget):
+    """Smooth rounded sidebar navigation button with SVG icon, subtitle, and hover animation."""
+
+    clicked = Signal()
+
+    def __init__(self, key: str, title: str, subtitle: str, icon_name: str, parent=None):
+        super().__init__(parent)
+        self.key = key
+        self._icon_name = icon_name
+        self._active = False
+        self._hover_t = 0.0
+        self._dot_color = Palette.COMMENT
+        self.setFixedHeight(54)
+        self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+
+        self._anim = QVariantAnimation(self)
+        self._anim.setDuration(140)
+        self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._anim.valueChanged.connect(lambda v: (setattr(self, "_hover_t", float(v)), self.update()))
+
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(16, 8, 12, 8)
+        lay.setSpacing(10)
+
+        self._icon_lbl = QLabel()
+        self._icon_lbl.setFixedSize(20, 20)
+        self._icon_lbl.setStyleSheet("background: transparent;")
+        lay.addWidget(self._icon_lbl)
+
+        col = QVBoxLayout()
+        col.setContentsMargins(0, 0, 0, 0)
+        col.setSpacing(1)
+        self._title = QLabel(title)
+        self._title.setFont(QFont(UI_FONT, 9.5, QFont.Weight.DemiBold))
+        self._title.setStyleSheet("background: transparent;")
+        col.addWidget(self._title)
+        self._sub = QLabel(subtitle)
+        self._sub.setFont(QFont(MONO_FONT, 8))
+        self._sub.setStyleSheet(f"color: {Palette.MUTED_TEXT}; background: transparent;")
+        col.addWidget(self._sub)
+        lay.addLayout(col, 1)
+
+        self._dot = QLabel("●")
+        self._dot.setFont(QFont(UI_FONT, 8))
+        self._dot.setStyleSheet(f"color: {Palette.COMMENT}; background: transparent;")
+        lay.addWidget(self._dot)
+
+        self._refresh_colors()
+
+    def set_active(self, active: bool):
+        self._active = active
+        self._refresh_colors()
+        self.update()
+
+    def set_dot_color(self, color: str):
+        self._dot_color = color
+        self._dot.setStyleSheet(f"color: {color}; background: transparent;")
+
+    def _refresh_colors(self):
+        icon_col = Palette.CYAN if self._active else Palette.MUTED_TEXT
+        self._icon_lbl.setPixmap(render_svg_pixmap(self._icon_name, icon_col, 18))
+        self._title.setStyleSheet(f"color: {Palette.CYAN if self._active else Palette.FOREGROUND}; background: transparent;")
+
+    def enterEvent(self, event):
+        self._anim.stop()
+        self._anim.setStartValue(self._hover_t)
+        self._anim.setEndValue(1.0)
+        self._anim.start()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._anim.stop()
+        self._anim.setStartValue(self._hover_t)
+        self._anim.setEndValue(0.0)
+        self._anim.start()
+        super().leaveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit()
+        super().mouseReleaseEvent(event)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        rect = QRectF(self.rect()).adjusted(4, 2, -4, -2)
+
+        if self._active:
+            bg = QColor("#35384B")
+        else:
+            bg = AnimatedButton._lerp_color(QColor(Palette.SIDEBAR), QColor("#2D3040"), self._hover_t)
+
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(bg)
+        painter.drawRoundedRect(rect, 11, 11)
+
+
+class SlidingNavRail(QWidget):
+    """Sidebar navigation list with a floating vertical indicator pill sliding smoothly to the active tab."""
+
+    nav_selected = Signal(str)
+
+    def __init__(self, items: list[tuple[str, str, str, str]], parent=None):
+        super().__init__(parent)
+        self._buttons: dict[str, SideNavButton] = {}
+        self._lay = QVBoxLayout(self)
+        self._lay.setContentsMargins(6, 4, 6, 4)
+        self._lay.setSpacing(4)
+
+        for key, title, sub, icon in items:
+            btn = SideNavButton(key, title, sub, icon, self)
+            btn.clicked.connect(lambda k=key: self.nav_selected.emit(k))
+            self._lay.addWidget(btn)
+            self._buttons[key] = btn
+
+        self._pill = QFrame(self)
+        self._pill.setFixedSize(4, 26)
+        self._pill.setStyleSheet(
+            f"background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 {Palette.PINK}, stop:1 {Palette.PURPLE}); "
+            "border-radius: 2px;"
+        )
+        self._pill.raise_()
+
+        self._pill_anim = QPropertyAnimation(self._pill, b"pos", self)
+        self._pill_anim.setDuration(220)
+        self._pill_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._active_key = items[0][0]
+
+    def set_active(self, key: str, animate: bool = True):
+        self._active_key = key
+        for k, btn in self._buttons.items():
+            btn.set_active(k == key)
+        self._move_pill(key, animate)
+
+    def set_dot(self, key: str, color: str):
+        btn = self._buttons.get(key)
+        if btn:
+            btn.set_dot_color(color)
+
+    def _move_pill(self, key: str, animate: bool):
+        btn = self._buttons.get(key)
+        if not btn:
+            return
+        target_y = btn.y() + (btn.height() - self._pill.height()) // 2
+        target = QPoint(8, target_y)
+        self._pill_anim.stop()
+        if animate and btn.y() > 0:
+            self._pill_anim.setStartValue(self._pill.pos())
+            self._pill_anim.setEndValue(target)
+            self._pill_anim.start()
+        else:
+            self._pill.move(target)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._move_pill(self._active_key, animate=False)

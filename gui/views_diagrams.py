@@ -1,26 +1,37 @@
 """
-Step 4 View: DSA Diagrams & Visual Specimen Studio
-- Interactive custom Binary Tree, Directed/Undirected Graph, Table & 1D Array synthesis
-- Optional blending onto a blank notebook template photo
-- One-click generation of the 2-page DSA Visual Copy Reference PDF (generate_specimen_pdf.py)
+Step 4 View: DSA Diagrams & Visual Specimen Studio (PySide6 Rounded Modern UI)
+- Interactive custom Binary Tree, Graph, Table & 1D Array synthesis
+- Optional template blending (X, Y)
+- 2-Page DSA Copy Reference PDF generator
 """
 
-import tkinter as tk
 from pathlib import Path
-from tkinter import messagebox, ttk
 
-from gui.backend import AppBackend, EnvStatus
-from gui.theme import Dracula, FONTS
-from gui.widgets import (
-    DraculaButton,
-    DraculaCard,
-    DraculaEntry,
-    DraculaToggle,
-    ImagePreviewPane,
-    ScrollableFrame,
-    open_path_in_os,
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (
+    QApplication,
+    QComboBox,
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QMessageBox,
+    QPlainTextEdit,
+    QRadioButton,
+    QVBoxLayout,
 )
 
+from gui.backend import AppBackend, EnvStatus
+from gui.theme import MONO_FONT, Palette
+from gui.widgets import (
+    AnimatedButton,
+    AnimatedToggle,
+    CardFrame,
+    ImagePreviewCard,
+    SmoothScrollPage,
+    open_path_in_os,
+)
 
 DEFAULT_SPECS = {
     "tree": "[50, [30, [20, None, None], [40, None, None]], [70, [60, None, None], [85, None, None]]]",
@@ -30,139 +41,133 @@ DEFAULT_SPECS = {
 }
 
 
-class DsaDiagramStudioView(ScrollableFrame):
-    """Interactive DSA diagram generator exposing dsa_diagram_renderer.py & specimen PDF tools."""
+class DsaDiagramStudioView(SmoothScrollPage):
+    """Interactive DSA diagram previewer and inline tag helper."""
 
-    def __init__(self, master, backend: AppBackend, app_ctrl):
-        super().__init__(master, bg=Dracula.BACKGROUND)
+    def __init__(self, backend: AppBackend, app_ctrl, parent=None):
+        super().__init__(parent)
         self.backend = backend
         self.app = app_ctrl
-
-        self.kind_var = tk.StringVar(value="tree")
-        self.composite_var = tk.BooleanVar(value=False)
-        self.tpl_choice_var = tk.StringVar(value="")
-        self.pos_x_var = tk.StringVar(value="700")
-        self.pos_y_var = tk.StringVar(value="1000")
-
+        self._kind = "tree"
         self._build_ui()
 
     def _build_ui(self):
-        wrap = tk.Frame(self.inner, bg=Dracula.BACKGROUND, padx=24, pady=20)
-        wrap.pack(fill="both", expand=True)
+        lay = self.page_layout
 
-        hdr = tk.Frame(wrap, bg=Dracula.BACKGROUND)
-        hdr.pack(fill="x", pady=(0, 12))
-        tk.Label(hdr, text="Step 4: DSA Diagram Studio & Copy Guide", fg=Dracula.FOREGROUND, bg=Dracula.BACKGROUND, font=FONTS["h1"]).pack(side="left")
-        DraculaButton(hdr, text="Generate 2-Page DSA Copy Reference PDF", variant="outline_purple", command=self._gen_specimen_pdf).pack(side="right")
+        hdr = QHBoxLayout()
+        t = QLabel("Step 4: DSA Diagram Studio & Copy Guide")
+        t.setObjectName("PageTitle")
+        hdr.addWidget(t)
+        hdr.addStretch(1)
+        b_spec = AnimatedButton("Generate 2-Page DSA Copy Reference PDF", "outline_purple")
+        b_spec.clicked.connect(self._gen_specimen_pdf)
+        hdr.addWidget(b_spec)
+        lay.addLayout(hdr)
 
-        split = tk.Frame(wrap, bg=Dracula.BACKGROUND)
-        split.pack(fill="both", expand=True)
-        split.columnconfigure(0, weight=5)
-        split.columnconfigure(1, weight=5)
+        split = QHBoxLayout()
+        split.setSpacing(14)
 
-        left = tk.Frame(split, bg=Dracula.BACKGROUND)
-        left.grid(row=0, column=0, sticky="nsew", padx=(0, 12))
-
-        card = DraculaCard(
-            left,
-            title="Custom Hand-Drawn Diagram Generator",
-            subtitle="Render Trees, Directed/Undirected Graphs, Tables & 1D Arrays using your extracted handwriting glyphs.",
-            accent=Dracula.PINK,
+        card = CardFrame(
+            "Custom Hand-Drawn Diagram Generator",
+            "Render Binary Trees, Directed/Undirected Graphs, Tables & 1D Arrays using your handwriting glyphs.",
+            accent=Palette.PINK,
         )
-        card.pack(fill="both", expand=True)
 
-        # Kind selector
-        kind_row = tk.Frame(card, bg=Dracula.SURFACE)
-        kind_row.pack(fill="x", pady=(0, 8))
-        tk.Label(kind_row, text="Diagram Type:", fg=Dracula.CYAN, bg=Dracula.SURFACE, font=FONTS["h3"]).pack(side="left", padx=(0, 10))
+        krow = QHBoxLayout()
+        krow.setSpacing(12)
+        kl = QLabel("Diagram Type:")
+        kl.setStyleSheet(f"color: {Palette.CYAN}; font-weight: 700; background: transparent;")
+        krow.addWidget(kl)
         for k, txt in [("tree", "Binary Tree"), ("graph", "Graph"), ("table", "Table"), ("array", "1D Array")]:
-            tk.Radiobutton(
-                kind_row,
-                text=txt,
-                variable=self.kind_var,
-                value=k,
-                fg=Dracula.FOREGROUND,
-                bg=Dracula.SURFACE,
-                activebackground=Dracula.SURFACE,
-                selectcolor=Dracula.SIDEBAR,
-                font=FONTS["small"],
-                command=self._load_default_spec,
-            ).pack(side="left", padx=(0, 10))
+            rb = QRadioButton(txt)
+            rb.setChecked(k == "tree")
+            rb.toggled.connect(lambda on, kind=k: on and self._switch_kind(kind))
+            krow.addWidget(rb)
+        krow.addStretch(1)
+        card.body_layout.addLayout(krow)
 
-        tk.Label(card, text="Diagram Specification:", fg=Dracula.FOREGROUND, bg=Dracula.SURFACE, font=FONTS["small"], anchor="w").pack(fill="x", pady=(2, 4))
-        self.spec_text = tk.Text(
-            card,
-            height=8,
-            bg=Dracula.SIDEBAR,
-            fg=Dracula.FOREGROUND,
-            insertbackground=Dracula.CYAN,
-            selectbackground=Dracula.CURRENT_LINE,
-            font=FONTS["mono"],
-            relief="flat",
-            padx=10,
-            pady=8,
-            highlightthickness=1,
-            highlightbackground=Dracula.BORDER,
-        )
-        self.spec_text.pack(fill="x", pady=(0, 10))
-        self.spec_text.insert("1.0", DEFAULT_SPECS["tree"])
+        sl = QLabel("Diagram Specification:")
+        sl.setStyleSheet("background: transparent;")
+        card.body_layout.addWidget(sl)
 
-        DraculaToggle(card, "Composite directly onto a blank notebook template photo", self.composite_var, bg=Dracula.SURFACE).pack(fill="x", pady=(0, 6))
+        self.spec_edit = QPlainTextEdit(DEFAULT_SPECS["tree"])
+        self.spec_edit.setFixedHeight(165)
+        self.spec_edit.setStyleSheet(f"font-family: '{MONO_FONT}', monospace; font-size: 9.2pt;")
+        card.body_layout.addWidget(self.spec_edit)
 
-        tpl_row = tk.Frame(card, bg=Dracula.SIDEBAR, padx=10, pady=8)
-        tpl_row.pack(fill="x", pady=(0, 12))
-        tk.Label(tpl_row, text="Template:", fg=Dracula.FOREGROUND, bg=Dracula.SIDEBAR, font=FONTS["small"]).grid(row=0, column=0, sticky="w", padx=(0, 6))
-        self.tpl_combo = ttk.Combobox(tpl_row, textvariable=self.tpl_choice_var, values=[], state="readonly", style="Dracula.TCombobox", width=28)
-        self.tpl_combo.grid(row=0, column=1, columnspan=3, sticky="ew", pady=2)
-        tk.Label(tpl_row, text="X (px):", fg=Dracula.FOREGROUND, bg=Dracula.SIDEBAR, font=FONTS["small"]).grid(row=1, column=0, sticky="w", padx=(0, 6), pady=4)
-        DraculaEntry(tpl_row, textvariable=self.pos_x_var, width=8, bd=4).grid(row=1, column=1, sticky="w", pady=4)
-        tk.Label(tpl_row, text="Y (px):", fg=Dracula.FOREGROUND, bg=Dracula.SIDEBAR, font=FONTS["small"]).grid(row=1, column=2, sticky="w", padx=(12, 6), pady=4)
-        DraculaEntry(tpl_row, textvariable=self.pos_y_var, width=8, bd=4).grid(row=1, column=3, sticky="w", pady=4)
+        self.comp_toggle = AnimatedToggle("Composite directly onto a blank notebook template photo", False)
+        card.body_layout.addWidget(self.comp_toggle)
 
-        btn_row = tk.Frame(card, bg=Dracula.SURFACE)
-        btn_row.pack(fill="x", pady=(0, 8))
-        DraculaButton(btn_row, text="Render Diagram Preview", variant="success", command=self._render_custom).pack(side="left", padx=(0, 8))
-        DraculaButton(btn_row, text="Copy Inline [TAG] for Docs", variant="outline_cyan", command=self._copy_tag).pack(side="left")
+        t_box = QFrame()
+        t_box.setObjectName("SubPanel")
+        tg = QGridLayout(t_box)
+        tg.setContentsMargins(12, 10, 12, 10)
+        tg.setSpacing(8)
+        self.tpl_cb = QComboBox()
+        self.pos_x_e = QLineEdit("700")
+        self.pos_y_e = QLineEdit("1000")
+        tg.addWidget(QLabel("Template:"), 0, 0)
+        tg.addWidget(self.tpl_cb, 0, 1, 1, 3)
+        tg.addWidget(QLabel("X (px):"), 1, 0)
+        tg.addWidget(self.pos_x_e, 1, 1)
+        tg.addWidget(QLabel("Y (px):"), 1, 2)
+        tg.addWidget(self.pos_y_e, 1, 3)
+        card.body_layout.addWidget(t_box)
 
-        btn_row2 = tk.Frame(card, bg=Dracula.SURFACE)
-        btn_row2.pack(fill="x")
-        DraculaButton(btn_row2, text="Generate All 4 Built-In Demo PNGs", variant="primary", command=self._render_all_demos).pack(side="left", padx=(0, 8))
-        DraculaButton(btn_row2, text="Open Demos Folder", variant="secondary", command=lambda: open_path_in_os(self.backend.workspace / "output_pages" / "dsa_demos")).pack(side="left")
+        b1 = QHBoxLayout()
+        b1.setSpacing(8)
+        b_rend = AnimatedButton("Render Diagram Preview", "success")
+        b_rend.clicked.connect(self._render_custom)
+        b_copy = AnimatedButton("Copy Inline [TAG] for Docs", "outline_cyan")
+        b_copy.clicked.connect(self._copy_tag)
+        b1.addWidget(b_rend)
+        b1.addWidget(b_copy)
+        b1.addStretch(1)
+        card.body_layout.addLayout(b1)
 
-        self.preview = ImagePreviewPane(split, title="DSA Diagram Preview", height=480)
-        self.preview.grid(row=0, column=1, sticky="nsew")
+        b2 = QHBoxLayout()
+        b2.setSpacing(8)
+        b_all = AnimatedButton("Generate All 4 Built-In Demo PNGs", "primary")
+        b_all.clicked.connect(self._render_all_demos)
+        b_dir = AnimatedButton("Open Demos Folder", "secondary")
+        b_dir.clicked.connect(lambda: open_path_in_os(self.backend.workspace / "output_pages" / "dsa_demos"))
+        b2.addWidget(b_all)
+        b2.addWidget(b_dir)
+        b2.addStretch(1)
+        card.body_layout.addLayout(b2)
+        card.body_layout.addStretch(1)
 
-    def _load_default_spec(self):
-        kind = self.kind_var.get()
-        self.spec_text.delete("1.0", "end")
-        self.spec_text.insert("1.0", DEFAULT_SPECS.get(kind, ""))
+        split.addWidget(card, 5)
+        self.preview = ImagePreviewCard("DSA Diagram Preview", min_height=480)
+        split.addWidget(self.preview, 5)
+        lay.addLayout(split, 1)
+
+    def _switch_kind(self, kind: str):
+        self._kind = kind
+        self.spec_edit.setPlainText(DEFAULT_SPECS.get(kind, ""))
 
     def _copy_tag(self):
-        kind = self.kind_var.get().upper()
-        body = self.spec_text.get("1.0", "end-1c").strip()
-        if kind == "TABLE" and "\n" in body:
-            tag = f"[TABLE]\n{body}\n[/TABLE]"
-        else:
-            tag = f"[{kind}: {body}]"
-        self.clipboard_clear()
-        self.clipboard_append(tag)
-        self.app.append_log(f"[Clipboard] Copied {kind} inline tag — paste into your .md / .docx / .txt document.")
+        kind_u = self._kind.upper()
+        body = self.spec_edit.toPlainText().strip()
+        tag = f"[TABLE]\n{body}\n[/TABLE]" if (kind_u == "TABLE" and "\n" in body) else f"[{kind_u}: {body}]"
+        QApplication.clipboard().setText(tag)
+        self.app.append_log(f"[Clipboard] Copied {kind_u} inline tag for your .md / .docx document.")
 
     def _render_custom(self):
-        kind = self.kind_var.get().strip()
-        spec = self.spec_text.get("1.0", "end-1c").strip()
+        kind = self._kind
+        spec = self.spec_edit.toPlainText().strip()
         if not spec:
-            messagebox.showwarning("Empty Spec", "Please enter a diagram specification first.")
+            QMessageBox.warning(self, "Empty Spec", "Enter a diagram specification first.")
             return
 
         out_dir = self.backend.workspace / "output_pages" / "dsa_demos"
         out_dir.mkdir(parents=True, exist_ok=True)
         out_png = out_dir / f"custom_{kind}.png"
-        use_tpl = self.composite_var.get()
-        tpl_path = self.tpl_choice_var.get().strip()
+        use_tpl = self.comp_toggle.isChecked()
+        tpl_path = str(self.tpl_cb.currentData() or "")
         try:
-            px = int(self.pos_x_var.get().strip() or "700")
-            py = int(self.pos_y_var.get().strip() or "1000")
+            px = int(self.pos_x_e.text().strip() or "700")
+            py = int(self.pos_y_e.text().strip() or "1000")
         except ValueError:
             px, py = 700, 1000
 
@@ -188,7 +193,6 @@ class DsaDiagramStudioView(ScrollableFrame):
             "else:\n"
             "    print(f'[OK] Diagram saved: {out_p}')\n"
         )
-
         expected = out_dir / (f"composite_custom_{kind}.png" if (use_tpl and tpl_path) else f"custom_{kind}.png")
 
         def done(rc):
@@ -204,11 +208,7 @@ class DsaDiagramStudioView(ScrollableFrame):
             if rc == 0 and out_png.exists():
                 self.preview.load_image(out_png)
 
-        self.app.run_background_task(
-            "Generate All Demo Diagrams",
-            lambda log: self.backend.run_script("dsa_diagram_renderer.py", ["--type", "all"], log),
-            done,
-        )
+        self.app.run_background_task("Generate All Demo Diagrams", lambda log: self.backend.run_script("dsa_diagram_renderer.py", ["--type", "all"], log), done)
 
     def _gen_specimen_pdf(self):
         out_pdf = self.backend.workspace / "output_pages" / "DSA_Handwriting_Specimen_Guide.pdf"
@@ -217,15 +217,15 @@ class DsaDiagramStudioView(ScrollableFrame):
             if rc == 0 and out_pdf.exists():
                 open_path_in_os(out_pdf)
 
-        self.app.run_background_task(
-            "Generate 2-Page DSA Copy Guide PDF",
-            lambda log: self.backend.run_script("generate_specimen_pdf.py", [], log),
-            done,
-        )
+        self.app.run_background_task("Generate 2-Page DSA Copy Guide PDF", lambda log: self.backend.run_script("generate_specimen_pdf.py", [], log), done)
 
     def refresh_status(self, env: EnvStatus):
         tpls = self.backend.list_template_files()
-        vals = [str(p) for p in tpls]
-        self.tpl_combo.configure(values=vals)
-        if vals and not self.tpl_choice_var.get():
-            self.tpl_choice_var.set(vals[0])
+        cur = self.tpl_cb.currentData()
+        self.tpl_cb.clear()
+        for p in tpls:
+            self.tpl_cb.addItem(p.name, str(p))
+        if cur:
+            idx = self.tpl_cb.findData(cur)
+            if idx >= 0:
+                self.tpl_cb.setCurrentIndex(idx)

@@ -4,6 +4,9 @@
 # Python 3.10, 3.11, or 3.12 recommended
 # ==============================================================================
 
+# Core Desktop GUI
+PySide6-Essentials>=6.7.0
+
 # Core Deep Learning & Generative Models
 diffusers>=0.27.0
 transformers>=4.38.0

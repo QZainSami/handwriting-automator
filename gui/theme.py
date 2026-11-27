@@ -1,23 +1,24 @@
 """
-Official Dracula Theme Specification (https://draculatheme.com/spec)
-and Tk/ttk styling helpers for Handwriting Automator.
+Modern dark-slate & violet color palette and rounded Qt QSS styling for Handwriting Automator.
 """
 
 import ctypes
 import sys
-import tkinter as tk
-from tkinter import ttk
+from pathlib import Path
+
+from PySide6.QtGui import QColor, QFont, QPalette
+from PySide6.QtWidgets import QApplication, QWidget
 
 
-class Dracula:
-    """Official Dracula Classic color palette and complementary dark surfaces."""
+class Palette:
+    """Crisp dark studio color system."""
 
-    # Core Official Dracula Spec Colors
     BACKGROUND = "#282A36"
     CURRENT_LINE = "#44475A"
     SELECTION = "#44475A"
     FOREGROUND = "#F8F8F2"
     COMMENT = "#6272A4"
+    MUTED_TEXT = "#8B97BD"
     CYAN = "#8BE9FD"
     GREEN = "#50FA7B"
     ORANGE = "#FFB86C"
@@ -26,132 +27,344 @@ class Dracula:
     RED = "#FF5555"
     YELLOW = "#F1FA8C"
 
-    # Official Dracula UI Surface Variants (sidebar, cards, hover)
     SIDEBAR = "#21222C"
-    SURFACE = "#303341"
-    SURFACE_ALT = "#373A4A"
+    SURFACE = "#2F3241"
+    SURFACE_ELEVATED = "#373A4B"
     BORDER = "#44475A"
-    BORDER_FOCUS = "#BD93F9"
-    DARK_TEXT = "#1E1F29"
+    BORDER_SOFT = "#3A3D4E"
+    DARK_TEXT = "#1D1F28"
 
 
-FONT_FAMILY = "Segoe UI" if sys.platform == "win32" else "DejaVu Sans"
-MONO_FAMILY = "Consolas" if sys.platform == "win32" else "DejaVu Sans Mono"
-
-FONTS = {
-    "hero": (FONT_FAMILY, 20, "bold"),
-    "h1": (FONT_FAMILY, 16, "bold"),
-    "h2": (FONT_FAMILY, 12, "bold"),
-    "h3": (FONT_FAMILY, 10, "bold"),
-    "body": (FONT_FAMILY, 10),
-    "small": (FONT_FAMILY, 9),
-    "badge": (FONT_FAMILY, 8, "bold"),
-    "mono": (MONO_FAMILY, 9),
-    "mono_small": (MONO_FAMILY, 8),
-}
+UI_FONT = "Segoe UI" if sys.platform == "win32" else "DejaVu Sans"
+MONO_FONT = "Cascadia Code" if sys.platform == "win32" else "DejaVu Sans Mono"
 
 
-def enable_windows_dpi_awareness():
-    """Enable crisp Per-Monitor / System DPI rendering on Windows."""
+def apply_dark_titlebar(window: QWidget):
+    """Apply dark immersive titlebar + dark header color on Windows 10/11."""
     if sys.platform != "win32":
         return
     try:
-        ctypes.windll.shcore.SetProcessDpiAwareness(1)
-    except Exception:
-        try:
-            ctypes.windll.user32.SetProcessDPIAware()
-        except Exception:
-            pass
-
-
-def apply_dark_titlebar(window: tk.Misc):
-    """Apply dark immersive titlebar + Dracula caption tint on Windows 10/11."""
-    if sys.platform != "win32":
-        return
-    try:
-        window.update_idletasks()
-        hwnd = ctypes.windll.user32.GetParent(window.winfo_id())
-        if not hwnd:
-            hwnd = window.winfo_id()
+        hwnd = int(window.winId())
         dwmapi = ctypes.windll.dwmapi
         val = ctypes.c_int(1)
-        # DWMWA_USE_IMMERSIVE_DARK_MODE = 20 (Win11 / newer Win10), 19 (older Win10)
         for attr in (20, 19):
             dwmapi.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(val), ctypes.sizeof(val))
-        # DWMWA_CAPTION_COLOR = 35 -> BGR for Dracula Sidebar #21222C -> 0x002C2221
+        # Caption color BGR for #21222C -> 0x002C2221
         caption_bgr = ctypes.c_int(0x002C2221)
         dwmapi.DwmSetWindowAttribute(hwnd, 35, ctypes.byref(caption_bgr), ctypes.sizeof(caption_bgr))
-        # DWMWA_TEXT_COLOR = 36 -> BGR for Dracula Foreground #F8F8F2 -> 0x00F2F8F8
         text_bgr = ctypes.c_int(0x00F2F8F8)
         dwmapi.DwmSetWindowAttribute(hwnd, 36, ctypes.byref(text_bgr), ctypes.sizeof(text_bgr))
     except Exception:
         pass
 
 
-def configure_ttk_styles(root: tk.Tk):
-    """Configure global ttk widget styles strictly to the Dracula palette."""
-    style = ttk.Style(root)
-    try:
-        style.theme_use("clam")
-    except Exception:
-        pass
+def build_stylesheet() -> str:
+    """Global modern Qt Style Sheet with smooth rounded corners across all controls."""
+    base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
+    chev = (base / "assets" / "chevron_down.svg").resolve()
+    chevron_url = chev.as_posix() if chev.exists() else ""
+    return f"""
+    QMainWindow, QDialog {{
+        background-color: {Palette.BACKGROUND};
+        color: {Palette.FOREGROUND};
+        font-family: "{UI_FONT}";
+        font-size: 10pt;
+    }}
 
-    style.configure(
-        "Dracula.Vertical.TScrollbar",
-        background=Dracula.CURRENT_LINE,
-        troughcolor=Dracula.SIDEBAR,
-        bordercolor=Dracula.SIDEBAR,
-        arrowcolor=Dracula.COMMENT,
-        darkcolor=Dracula.CURRENT_LINE,
-        lightcolor=Dracula.CURRENT_LINE,
-        relief="flat",
-        width=11,
-    )
-    style.map(
-        "Dracula.Vertical.TScrollbar",
-        background=[("active", Dracula.COMMENT), ("pressed", Dracula.PURPLE)],
-    )
+    QWidget {{
+        color: {Palette.FOREGROUND};
+        font-family: "{UI_FONT}";
+    }}
 
-    style.configure(
-        "Dracula.TCombobox",
-        fieldbackground=Dracula.SIDEBAR,
-        background=Dracula.CURRENT_LINE,
-        foreground=Dracula.FOREGROUND,
-        bordercolor=Dracula.COMMENT,
-        arrowcolor=Dracula.CYAN,
-        selectbackground=Dracula.CURRENT_LINE,
-        selectforeground=Dracula.FOREGROUND,
-        padding=6,
-    )
-    style.map(
-        "Dracula.TCombobox",
-        fieldbackground=[("readonly", Dracula.SIDEBAR)],
-        bordercolor=[("focus", Dracula.PURPLE), ("hover", Dracula.CYAN)],
-    )
+    /* Cards & Surface Panels */
+    QFrame#CardFrame {{
+        background-color: {Palette.SURFACE};
+        border: 1px solid {Palette.BORDER};
+        border-radius: 14px;
+    }}
 
-    # Style combobox dropdown listbox via option database
-    root.option_add("*TCombobox*Listbox.background", Dracula.SIDEBAR)
-    root.option_add("*TCombobox*Listbox.foreground", Dracula.FOREGROUND)
-    root.option_add("*TCombobox*Listbox.selectBackground", Dracula.CURRENT_LINE)
-    root.option_add("*TCombobox*Listbox.selectForeground", Dracula.CYAN)
-    root.option_add("*TCombobox*Listbox.font", FONTS["body"])
+    QFrame#SidePanel {{
+        background-color: {Palette.SIDEBAR};
+        border-right: 1px solid {Palette.BORDER};
+    }}
 
-    style.configure(
-        "Dracula.Horizontal.TProgressbar",
-        background=Dracula.PURPLE,
-        troughcolor=Dracula.SIDEBAR,
-        bordercolor=Dracula.BORDER,
-        lightcolor=Dracula.PINK,
-        darkcolor=Dracula.PURPLE,
-        thickness=10,
-    )
-    style.configure(
-        "Green.Horizontal.TProgressbar",
-        background=Dracula.GREEN,
-        troughcolor=Dracula.SIDEBAR,
-        bordercolor=Dracula.BORDER,
-        lightcolor=Dracula.GREEN,
-        darkcolor=Dracula.GREEN,
-        thickness=10,
-    )
-    return style
+    QFrame#BannerYellow {{
+        background-color: {Palette.SIDEBAR};
+        border: 1px solid {Palette.YELLOW};
+        border-radius: 14px;
+    }}
+
+    QFrame#BannerCyan {{
+        background-color: {Palette.SIDEBAR};
+        border: 1px solid {Palette.CYAN};
+        border-radius: 14px;
+    }}
+
+    QFrame#BannerPurple {{
+        background-color: {Palette.SIDEBAR};
+        border: 1px solid {Palette.PURPLE};
+        border-radius: 14px;
+    }}
+
+    QFrame#SubPanel {{
+        background-color: {Palette.SIDEBAR};
+        border: 1px solid {Palette.BORDER};
+        border-radius: 12px;
+    }}
+
+    QFrame#SelectableCard {{
+        background-color: {Palette.SURFACE};
+        border: 1px solid {Palette.BORDER};
+        border-radius: 14px;
+    }}
+
+    QFrame#SelectableCard[active="true"][tone="cyan"] {{
+        border: 2px solid {Palette.CYAN};
+        background-color: #323648;
+    }}
+
+    QFrame#SelectableCard[active="true"][tone="orange"] {{
+        border: 2px solid {Palette.ORANGE};
+        background-color: #353445;
+    }}
+
+    QFrame#BottomDrawer {{
+        background-color: {Palette.SIDEBAR};
+        border-top: 1px solid {Palette.BORDER};
+    }}
+
+    QFrame#DrawerBar {{
+        background-color: #2B2E3B;
+        border-bottom: 1px solid {Palette.BORDER_SOFT};
+    }}
+
+    /* Typography */
+    QLabel#PageTitle {{
+        font-size: 16pt;
+        font-weight: 700;
+        color: {Palette.FOREGROUND};
+    }}
+
+    QLabel#HeroTitle {{
+        font-size: 18pt;
+        font-weight: 700;
+        color: {Palette.FOREGROUND};
+    }}
+
+    QLabel#CardTitle {{
+        font-size: 11.5pt;
+        font-weight: 700;
+        color: {Palette.FOREGROUND};
+    }}
+
+    QLabel#MutedText {{
+        font-size: 9.5pt;
+        color: {Palette.MUTED_TEXT};
+    }}
+
+    QLabel#MonoPill {{
+        background-color: {Palette.SIDEBAR};
+        border: 1px solid {Palette.BORDER};
+        border-radius: 10px;
+        padding: 8px 12px;
+        font-family: "{MONO_FONT}", "Consolas";
+        font-size: 9pt;
+        color: {Palette.CYAN};
+    }}
+
+    /* Inputs & Comboboxes */
+    QLineEdit, QPlainTextEdit, QTextEdit {{
+        background-color: {Palette.SIDEBAR};
+        color: {Palette.FOREGROUND};
+        border: 1px solid {Palette.BORDER};
+        border-radius: 10px;
+        padding: 7px 11px;
+        selection-background-color: {Palette.CURRENT_LINE};
+        selection-color: {Palette.CYAN};
+        font-size: 9.5pt;
+    }}
+
+    QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus {{
+        border: 1.5px solid {Palette.PURPLE};
+        background-color: #1E2029;
+    }}
+
+    QComboBox {{
+        background-color: {Palette.SIDEBAR};
+        color: {Palette.FOREGROUND};
+        border: 1px solid {Palette.BORDER};
+        border-radius: 10px;
+        padding: 7px 30px 7px 11px;
+        min-height: 20px;
+        font-size: 9.5pt;
+    }}
+
+    QComboBox:hover {{
+        border: 1px solid {Palette.CYAN};
+    }}
+
+    QComboBox:focus {{
+        border: 1.5px solid {Palette.PURPLE};
+    }}
+
+    QComboBox::drop-down {{
+        subcontrol-origin: padding;
+        subcontrol-position: top right;
+        width: 30px;
+        border-left: 1px solid {Palette.BORDER_SOFT};
+        border-top-right-radius: 10px;
+        border-bottom-right-radius: 10px;
+    }}
+
+    QComboBox::down-arrow {{
+        image: url({chevron_url});
+        width: 12px;
+        height: 12px;
+    }}
+
+    QComboBox QAbstractItemView {{
+        background-color: {Palette.SIDEBAR};
+        color: {Palette.FOREGROUND};
+        border: 1px solid {Palette.PURPLE};
+        border-radius: 10px;
+        selection-background-color: {Palette.CURRENT_LINE};
+        selection-color: {Palette.CYAN};
+        outline: 0px;
+        padding: 4px;
+    }}
+
+    /* Lists & Log Text */
+    QListWidget {{
+        background-color: {Palette.SIDEBAR};
+        color: {Palette.FOREGROUND};
+        border: 1px solid {Palette.BORDER};
+        border-radius: 12px;
+        padding: 6px;
+        outline: 0px;
+        font-family: "{MONO_FONT}", "Consolas";
+        font-size: 9pt;
+    }}
+
+    QListWidget::item {{
+        padding: 7px 10px;
+        border-radius: 8px;
+        margin: 2px 0px;
+    }}
+
+    QListWidget::item:hover {{
+        background-color: #303344;
+    }}
+
+    QListWidget::item:selected {{
+        background-color: {Palette.CURRENT_LINE};
+        color: {Palette.CYAN};
+    }}
+
+    QTextEdit#LogConsole {{
+        background-color: {Palette.SIDEBAR};
+        border: none;
+        border-radius: 0px;
+        padding: 8px 14px;
+        font-family: "{MONO_FONT}", "Consolas";
+        font-size: 8.8pt;
+    }}
+
+    /* Radios */
+    QRadioButton {{
+        spacing: 8px;
+        color: {Palette.FOREGROUND};
+        font-size: 9.5pt;
+    }}
+
+    QRadioButton::indicator {{
+        width: 14px;
+        height: 14px;
+        border-radius: 9px;
+        border: 2px solid {Palette.COMMENT};
+        background-color: {Palette.SIDEBAR};
+    }}
+
+    QRadioButton::indicator:hover {{
+        border-color: {Palette.CYAN};
+    }}
+
+    QRadioButton::indicator:checked {{
+        width: 10px;
+        height: 10px;
+        border-radius: 9px;
+        border: 4px solid {Palette.PURPLE};
+        background-color: {Palette.FOREGROUND};
+    }}
+
+    /* Sleek Modern Rounded Scrollbars */
+    QScrollArea {{
+        border: none;
+        background-color: transparent;
+    }}
+
+    QScrollBar:vertical {{
+        background: transparent;
+        width: 10px;
+        margin: 4px 2px 4px 2px;
+        border-radius: 5px;
+    }}
+
+    QScrollBar::handle:vertical {{
+        background: {Palette.CURRENT_LINE};
+        min-height: 36px;
+        border-radius: 4px;
+    }}
+
+    QScrollBar::handle:vertical:hover {{
+        background: {Palette.PURPLE};
+    }}
+
+    QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical,
+    QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{
+        background: transparent;
+        height: 0px;
+    }}
+
+    QScrollBar:horizontal {{
+        background: transparent;
+        height: 10px;
+        margin: 2px 4px 2px 4px;
+        border-radius: 5px;
+    }}
+
+    QScrollBar::handle:horizontal {{
+        background: {Palette.CURRENT_LINE};
+        min-width: 36px;
+        border-radius: 4px;
+    }}
+
+    QScrollBar::handle:horizontal:hover {{
+        background: {Palette.CYAN};
+    }}
+
+    QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal,
+    QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {{
+        background: transparent;
+        width: 0px;
+    }}
+    """
+
+
+def apply_app_theme(app: QApplication):
+    """Apply dark Fusion palette + rounded QSS stylesheet globally."""
+    app.setStyle("Fusion")
+    pal = QPalette()
+    pal.setColor(QPalette.ColorRole.Window, QColor(Palette.BACKGROUND))
+    pal.setColor(QPalette.ColorRole.WindowText, QColor(Palette.FOREGROUND))
+    pal.setColor(QPalette.ColorRole.Base, QColor(Palette.SIDEBAR))
+    pal.setColor(QPalette.ColorRole.AlternateBase, QColor(Palette.SURFACE))
+    pal.setColor(QPalette.ColorRole.ToolTipBase, QColor(Palette.SIDEBAR))
+    pal.setColor(QPalette.ColorRole.ToolTipText, QColor(Palette.FOREGROUND))
+    pal.setColor(QPalette.ColorRole.Text, QColor(Palette.FOREGROUND))
+    pal.setColor(QPalette.ColorRole.Button, QColor(Palette.CURRENT_LINE))
+    pal.setColor(QPalette.ColorRole.ButtonText, QColor(Palette.FOREGROUND))
+    pal.setColor(QPalette.ColorRole.Highlight, QColor(Palette.CURRENT_LINE))
+    pal.setColor(QPalette.ColorRole.HighlightedText, QColor(Palette.CYAN))
+    app.setPalette(pal)
+    app.setFont(QFont(UI_FONT, 10))
+    app.setStyleSheet(build_stylesheet())

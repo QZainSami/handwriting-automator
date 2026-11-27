@@ -1,307 +1,251 @@
 """
-Setup Wizard & Settings / Downloader views (Dracula Theme):
-- First-run Option A vs Option B selection & dependency downloader
-- Settings page allowing users to download the other option later at any time
+Setup Wizard & Settings / Downloader Views (PySide6 Rounded Modern UI):
+- First-launch Option A vs Option B vs Both engine selector & bootstrapper
+- Settings page to download the other option later at any time
 """
 
 import shutil
-import tkinter as tk
-from pathlib import Path
-from tkinter import ttk
-from typing import Callable, Optional
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (
+    QButtonGroup,
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QRadioButton,
+    QVBoxLayout,
+)
 
 from gui.backend import AppBackend, EnvStatus
-from gui.theme import Dracula, FONTS
+from gui.theme import MONO_FONT, Palette
 from gui.widgets import (
-    DraculaBadge,
-    DraculaButton,
-    DraculaCard,
-    ScrollableFrame,
+    AnimatedButton,
+    CardFrame,
+    SmoothScrollPage,
+    StatusBadge,
     open_path_in_os,
 )
 
 
-class WelcomeSetupView(ScrollableFrame):
-    """Guided initial engine selector and one-click downloader for Option A / Option B."""
+class WelcomeSetupView(SmoothScrollPage):
+    """First-run engine selection wizard & one-click dependency downloader."""
 
-    def __init__(self, master, backend: AppBackend, app_ctrl):
-        super().__init__(master, bg=Dracula.BACKGROUND)
+    def __init__(self, backend: AppBackend, app_ctrl, parent=None):
+        super().__init__(parent)
         self.backend = backend
         self.app = app_ctrl
-        self.selected_opt = tk.StringVar(value=self.backend.config.get("selected_option", "A").upper())
-        if self.selected_opt.get() not in ("A", "B", "BOTH"):
-            self.selected_opt.set("A")
-        self.torch_variant = tk.StringVar(value=self.backend.config.get("pytorch_variant", "cuda124"))
-
+        self._selected_opt = self.backend.config.get("selected_option", "A").upper()
+        if self._selected_opt not in ("A", "B", "BOTH"):
+            self._selected_opt = "A"
+        self._torch_variant = self.backend.config.get("pytorch_variant", "cuda124")
         self._build_ui()
 
     def _build_ui(self):
-        wrap = tk.Frame(self.inner, bg=Dracula.BACKGROUND, padx=26, pady=22)
-        wrap.pack(fill="both", expand=True)
+        lay = self.page_layout
 
-        # Hero Banner
-        hero = tk.Frame(
-            wrap,
-            bg=Dracula.SIDEBAR,
-            highlightbackground=Dracula.PURPLE,
-            highlightthickness=1,
-            padx=20,
-            pady=18,
+        # Hero Card
+        hero = QFrame()
+        hero.setObjectName("BannerPurple")
+        h_lay = QVBoxLayout(hero)
+        h_lay.setContentsMargins(20, 18, 20, 18)
+        h_lay.setSpacing(8)
+
+        h_top = QHBoxLayout()
+        title = QLabel("Welcome to Handwriting Automator")
+        title.setObjectName("HeroTitle")
+        h_top.addWidget(title)
+        h_top.addStretch(1)
+        self.hw_badge = StatusBadge("Detecting hardware...", "cyan")
+        h_top.addWidget(self.hw_badge)
+        h_lay.addLayout(h_top)
+
+        intro = QLabel(
+            "Choose which handwriting engine to set up first. Everything required will be configured cleanly into "
+            "your local environment (.venv)—and you can download the other option anytime later in Settings."
         )
-        hero.pack(fill="x", pady=(0, 18))
+        intro.setObjectName("MutedText")
+        intro.setWordWrap(True)
+        h_lay.addWidget(intro)
+        lay.addWidget(hero)
 
-        top_row = tk.Frame(hero, bg=Dracula.SIDEBAR)
-        top_row.pack(fill="x")
-        tk.Label(
-            top_row,
-            text="Welcome to Handwriting Automator",
-            fg=Dracula.FOREGROUND,
-            bg=Dracula.SIDEBAR,
-            font=FONTS["hero"],
-        ).pack(side="left")
-        self.hw_badge = DraculaBadge(top_row, text="Detecting hardware...", tone="cyan")
-        self.hw_badge.pack(side="right")
+        # Two Option Cards Side-by-Side
+        opt_grid = QHBoxLayout()
+        opt_grid.setSpacing(14)
 
-        tk.Label(
-            hero,
-            text=(
-                "Choose how you want to set up your handwriting engine. The app will automatically prepare your local "
-                "Python environment (.venv) and download only the libraries & AI models needed for your chosen option.\n"
-                "You can always download the other option later in Settings."
-            ),
-            fg=Dracula.COMMENT,
-            bg=Dracula.SIDEBAR,
-            font=FONTS["body"],
-            justify="left",
-            wraplength=860,
-        ).pack(fill="x", pady=(8, 0))
+        self.opt_group = QButtonGroup(self)
 
-        # Option Cards Row
-        cards_row = tk.Frame(wrap, bg=Dracula.BACKGROUND)
-        cards_row.pack(fill="x", pady=(0, 16))
-        cards_row.columnconfigure(0, weight=1, uniform="opt")
-        cards_row.columnconfigure(1, weight=1, uniform="opt")
+        # Card A
+        self.card_a = QFrame()
+        self.card_a.setObjectName("SelectableCard")
+        self.card_a.setProperty("tone", "cyan")
+        self.card_a.setCursor(Qt.CursorShape.PointingHandCursor)
+        ca = QVBoxLayout(self.card_a)
+        ca.setContentsMargins(18, 16, 18, 16)
+        ca.setSpacing(10)
 
-        # --- Option A Card ---
-        self.card_a = tk.Frame(
-            cards_row,
-            bg=Dracula.SURFACE,
-            highlightbackground=Dracula.CYAN,
-            highlightthickness=2,
-            padx=18,
-            pady=16,
-            cursor="hand2",
+        ca_top = QHBoxLayout()
+        ta = QLabel("Option A: Personal Glyph Engine")
+        ta.setStyleSheet(f"color: {Palette.CYAN}; font-size: 12pt; font-weight: 700; background: transparent;")
+        ca_top.addWidget(ta)
+        ca_top.addStretch(1)
+        self.badge_a = StatusBadge("RECOMMENDED", "green")
+        ca_top.addWidget(self.badge_a)
+        ca.addLayout(ca_top)
+
+        desc_a = QLabel(
+            "• Uses 1 calibration photo (A-Z, a-z, 0-9 & symbols)\n"
+            "• Ultra-fast CPU rendering (~seconds per notebook page)\n"
+            "• Crisp real ink + cursive bridges + paper Multiply blend\n"
+            "• Full DSA Trees, Graphs, Tables & Word .docx support\n"
+            "• Lightweight download (~180 MB packages, no large AI weights)"
         )
-        self.card_a.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
-        a_hdr = tk.Frame(self.card_a, bg=Dracula.SURFACE)
-        a_hdr.pack(fill="x", pady=(0, 8))
-        tk.Label(a_hdr, text="Option A: Personal Glyph Engine", fg=Dracula.CYAN, bg=Dracula.SURFACE, font=FONTS["h2"]).pack(side="left")
-        self.badge_a = DraculaBadge(a_hdr, text="RECOMMENDED", tone="green")
-        self.badge_a.pack(side="right")
+        desc_a.setWordWrap(True)
+        desc_a.setStyleSheet("line-height: 145%; background: transparent;")
+        ca.addWidget(desc_a)
+        ca.addStretch(1)
 
-        lbl_a = tk.Label(
-            self.card_a,
-            text=(
-                "• 1-page calibration photo (A-Z, a-z, 0-9 & symbols)\n"
-                "• Fast CPU rendering (~seconds per notebook page)\n"
-                "• Crisp ink + cursive bridges + paper Multiply blend\n"
-                "• Full DSA Trees, Graphs, Tables & .docx support\n"
-                "• Lightweight download (~180 MB, zero large AI weights)"
-            ),
-            fg=Dracula.FOREGROUND,
-            bg=Dracula.SURFACE,
-            font=FONTS["body"],
-            justify="left",
-            wraplength=390,
-            anchor="w",
+        self.radio_a = QRadioButton("Select Option A (Fast, Lightweight)")
+        self.radio_a.setStyleSheet(f"color: {Palette.CYAN}; font-weight: 600;")
+        self.opt_group.addButton(self.radio_a)
+        ca.addWidget(self.radio_a)
+        opt_grid.addWidget(self.card_a, 1)
+
+        # Card B
+        self.card_b = QFrame()
+        self.card_b.setObjectName("SelectableCard")
+        self.card_b.setProperty("tone", "orange")
+        self.card_b.setCursor(Qt.CursorShape.PointingHandCursor)
+        cb = QVBoxLayout(self.card_b)
+        cb.setContentsMargins(18, 16, 18, 16)
+        cb.setSpacing(10)
+
+        cb_top = QHBoxLayout()
+        tb = QLabel("Option B: DiffusionPen AI (GPU)")
+        tb.setStyleSheet(f"color: {Palette.ORANGE}; font-size: 12pt; font-weight: 700; background: transparent;")
+        cb_top.addWidget(tb)
+        cb_top.addStretch(1)
+        self.badge_b = StatusBadge("DEEP LEARNING", "orange")
+        cb_top.addWidget(self.badge_b)
+        cb.addLayout(cb_top)
+
+        desc_b = QLabel(
+            "• Uses 5-10 pages (~250-500 words) of handwriting PDFs/photos\n"
+            "• Installs PyTorch + PaddleOCR + TrOCR + DiffusionPen\n"
+            "• Auto-crops & transcribes scanned handwritten pages\n"
+            "• Fine-tunes Style Encoder + Diffusion UNet checkpoints\n"
+            "• ~4.5+ GB weights + PyTorch (NVIDIA GPU recommended)"
         )
-        lbl_a.pack(fill="x", pady=(2, 10))
-        self.card_a.bind("<Configure>", lambda e, l=lbl_a: l.configure(wraplength=max(240, e.width - 42)), add="+")
+        desc_b.setWordWrap(True)
+        desc_b.setStyleSheet("line-height: 145%; background: transparent;")
+        cb.addWidget(desc_b)
+        cb.addStretch(1)
 
-        self.radio_a = tk.Radiobutton(
-            self.card_a,
-            text="Select Option A (Fast, Lightweight)",
-            variable=self.selected_opt,
-            value="A",
-            fg=Dracula.CYAN,
-            bg=Dracula.SURFACE,
-            activebackground=Dracula.SURFACE,
-            activeforeground=Dracula.CYAN,
-            selectcolor=Dracula.SIDEBAR,
-            font=FONTS["h3"],
-            cursor="hand2",
-            command=self._refresh_card_borders,
+        self.radio_b = QRadioButton("Select Option B (Neural Fine-Tuning)")
+        self.radio_b.setStyleSheet(f"color: {Palette.ORANGE}; font-weight: 600;")
+        self.opt_group.addButton(self.radio_b)
+        cb.addWidget(self.radio_b)
+        opt_grid.addWidget(self.card_b, 1)
+
+        lay.addLayout(opt_grid)
+
+        # Download Configuration & Both Mode
+        cfg_card = CardFrame(
+            "Compute Backend & Both-Options Mode",
+            "Install both engines together now, or choose NVIDIA CUDA GPU vs CPU PyTorch for Option B.",
+            accent=Palette.PINK,
         )
-        self.radio_a.pack(anchor="w")
+        self.radio_both = QRadioButton("Download BOTH Option A + Option B (Complete Suite)")
+        self.radio_both.setStyleSheet(f"color: {Palette.PINK}; font-weight: 600;")
+        self.opt_group.addButton(self.radio_both)
+        cfg_card.body_layout.addWidget(self.radio_both)
 
-        # --- Option B Card ---
-        self.card_b = tk.Frame(
-            cards_row,
-            bg=Dracula.SURFACE,
-            highlightbackground=Dracula.BORDER,
-            highlightthickness=1,
-            padx=18,
-            pady=16,
-            cursor="hand2",
+        sub = QFrame()
+        sub.setObjectName("SubPanel")
+        sub_l = QHBoxLayout(sub)
+        sub_l.setContentsMargins(14, 10, 14, 10)
+        lbl_cu = QLabel("PyTorch Compute Backend (Option B):")
+        lbl_cu.setStyleSheet(f"color: {Palette.CYAN}; font-weight: 600; background: transparent;")
+        sub_l.addWidget(lbl_cu)
+
+        self.gpu_group = QButtonGroup(self)
+        self.radio_cuda = QRadioButton("NVIDIA GPU (CUDA 12.4)")
+        self.radio_cpu = QRadioButton("CPU Only")
+        self.gpu_group.addButton(self.radio_cuda)
+        self.gpu_group.addButton(self.radio_cpu)
+        sub_l.addWidget(self.radio_cuda)
+        sub_l.addWidget(self.radio_cpu)
+        sub_l.addStretch(1)
+        cfg_card.body_layout.addWidget(sub)
+        lay.addWidget(cfg_card)
+
+        # Action Bar
+        act = QFrame()
+        act.setObjectName("SubPanel")
+        act_l = QHBoxLayout(act)
+        act_l.setContentsMargins(16, 12, 16, 12)
+        act_l.setSpacing(10)
+
+        self.install_btn = AnimatedButton("Download & Set Up Selected Option", "success")
+        self.install_btn.clicked.connect(self._on_install_clicked)
+        act_l.addWidget(self.install_btn)
+
+        self.continue_btn = AnimatedButton("Skip / Continue to Step 1 ->", "primary")
+        self.continue_btn.clicked.connect(self._on_continue)
+        act_l.addWidget(self.continue_btn)
+
+        act_l.addStretch(1)
+        self.status_lbl = QLabel("")
+        self.status_lbl.setStyleSheet(f"color: {Palette.CYAN}; font-size: 9pt; background: transparent;")
+        act_l.addWidget(self.status_lbl)
+        lay.addWidget(act)
+
+        # Roadmap Card
+        guide = CardFrame("How Your Workflow Proceeds After Setup", accent=Palette.GREEN)
+        road = QLabel(
+            "1. Step 1 — Handwriting & PDFs: Guides you to write A-Z, a-z, 0-9 & symbols on paper (take 1 photo) "
+            "and upload any PDFs/photos containing your handwriting.\n"
+            "2. Step 2 — Blank Templates (Optional): Upload photos of your blank notebook pages, or generate clean digital ruled paper.\n"
+            "3. Step 3 — Render Assignment: Pick your .docx / .pdf / .txt / .md document and generate photorealistic handwritten pages.\n"
+            "4. Step 4 — DSA Diagrams: Preview and export trees, graphs, tables & arrays in your own handwriting."
         )
-        self.card_b.grid(row=0, column=1, sticky="nsew", padx=(10, 0))
-        b_hdr = tk.Frame(self.card_b, bg=Dracula.SURFACE)
-        b_hdr.pack(fill="x", pady=(0, 8))
-        tk.Label(b_hdr, text="Option B: DiffusionPen AI (GPU)", fg=Dracula.ORANGE, bg=Dracula.SURFACE, font=FONTS["h2"]).pack(side="left")
-        self.badge_b = DraculaBadge(b_hdr, text="DEEP LEARNING", tone="orange")
-        self.badge_b.pack(side="right")
+        road.setWordWrap(True)
+        road.setStyleSheet(f"color: {Palette.YELLOW}; line-height: 145%; background: transparent;")
+        guide.body_layout.addWidget(road)
+        lay.addWidget(guide)
+        lay.addStretch(1)
 
-        lbl_b = tk.Label(
-            self.card_b,
-            text=(
-                "• Uses 5-10 pages (~250-500 words) of handwriting PDFs/photos\n"
-                "• Installs PyTorch + PaddleOCR + TrOCR + DiffusionPen\n"
-                "• Auto-crops & transcribes scanned handwritten assignments\n"
-                "• Fine-tunes Style Encoder + Diffusion UNet weights\n"
-                "• ~4.5+ GB weights + PyTorch (NVIDIA GPU recommended)"
-            ),
-            fg=Dracula.FOREGROUND,
-            bg=Dracula.SURFACE,
-            font=FONTS["body"],
-            justify="left",
-            wraplength=390,
-            anchor="w",
-        )
-        lbl_b.pack(fill="x", pady=(2, 10))
-        self.card_b.bind("<Configure>", lambda e, l=lbl_b: l.configure(wraplength=max(240, e.width - 42)), add="+")
+        # Connect signals
+        self.radio_a.toggled.connect(lambda on: on and self._set_choice("A"))
+        self.radio_b.toggled.connect(lambda on: on and self._set_choice("B"))
+        self.radio_both.toggled.connect(lambda on: on and self._set_choice("BOTH"))
+        self.radio_cuda.toggled.connect(lambda on: on and setattr(self, "_torch_variant", "cuda124"))
+        self.radio_cpu.toggled.connect(lambda on: on and setattr(self, "_torch_variant", "cpu"))
+        self.card_a.mouseReleaseEvent = lambda _e: self.radio_a.setChecked(True)
+        self.card_b.mouseReleaseEvent = lambda _e: self.radio_b.setChecked(True)
 
-        self.radio_b = tk.Radiobutton(
-            self.card_b,
-            text="Select Option B (Neural Fine-Tuning)",
-            variable=self.selected_opt,
-            value="B",
-            fg=Dracula.ORANGE,
-            bg=Dracula.SURFACE,
-            activebackground=Dracula.SURFACE,
-            activeforeground=Dracula.ORANGE,
-            selectcolor=Dracula.SIDEBAR,
-            font=FONTS["h3"],
-            cursor="hand2",
-            command=self._refresh_card_borders,
-        )
-        self.radio_b.pack(anchor="w")
+        self._sync_radios()
 
-        for w in (self.card_a, a_hdr):
-            w.bind("<Button-1>", lambda _e: self._choose("A"))
-        for w in (self.card_b, b_hdr):
-            w.bind("<Button-1>", lambda _e: self._choose("B"))
-
-        # Option Both + CUDA Settings Card
-        cfg_card = DraculaCard(
-            wrap,
-            title="Download Configuration & Both-Options Mode",
-            subtitle="Want both engines ready right away, or choose CUDA GPU vs CPU PyTorch build for Option B?",
-            accent=Dracula.PINK,
-        )
-        cfg_card.pack(fill="x", pady=(0, 16))
-
-        opt_row = tk.Frame(cfg_card, bg=Dracula.SURFACE)
-        opt_row.pack(fill="x", pady=(0, 8))
-
-        self.radio_both = tk.Radiobutton(
-            opt_row,
-            text="Download BOTH Option A + Option B (Complete Suite)",
-            variable=self.selected_opt,
-            value="BOTH",
-            fg=Dracula.PINK,
-            bg=Dracula.SURFACE,
-            activebackground=Dracula.SURFACE,
-            activeforeground=Dracula.PINK,
-            selectcolor=Dracula.SIDEBAR,
-            font=FONTS["h3"],
-            cursor="hand2",
-            command=self._refresh_card_borders,
-        )
-        self.radio_both.pack(side="left")
-
-        gpu_box = tk.Frame(cfg_card, bg=Dracula.SIDEBAR, padx=12, pady=10)
-        gpu_box.pack(fill="x", pady=(4, 0))
-        tk.Label(gpu_box, text="PyTorch Compute Backend (Option B):", fg=Dracula.CYAN, bg=Dracula.SIDEBAR, font=FONTS["h3"]).pack(side="left", padx=(0, 14))
-        for val, txt in [("cuda124", "NVIDIA GPU (CUDA 12.4)"), ("cpu", "CPU Only")]:
-            tk.Radiobutton(
-                gpu_box,
-                text=txt,
-                variable=self.torch_variant,
-                value=val,
-                fg=Dracula.FOREGROUND,
-                bg=Dracula.SIDEBAR,
-                activebackground=Dracula.SIDEBAR,
-                activeforeground=Dracula.CYAN,
-                selectcolor=Dracula.CURRENT_LINE,
-                font=FONTS["body"],
-                cursor="hand2",
-            ).pack(side="left", padx=(0, 16))
-
-        # Primary Action Bar right beneath selection & options (visible above fold)
-        act_bar = tk.Frame(
-            wrap,
-            bg=Dracula.SIDEBAR,
-            highlightbackground=Dracula.BORDER,
-            highlightthickness=1,
-            padx=16,
-            pady=12,
-        )
-        act_bar.pack(fill="x", pady=(0, 14))
-
-        self.install_btn = DraculaButton(
-            act_bar,
-            text="Download & Set Up Selected Option",
-            variant="success",
-            command=self._on_install_clicked,
-        )
-        self.install_btn.pack(side="left", padx=(0, 10))
-
-        self.continue_btn = DraculaButton(
-            act_bar,
-            text="Skip / Continue to Step 1 ->",
-            variant="primary",
-            command=self._on_continue,
-        )
-        self.continue_btn.pack(side="left")
-
-        self.status_lbl = tk.Label(act_bar, text="", fg=Dracula.CYAN, bg=Dracula.SIDEBAR, font=FONTS["small"])
-        self.status_lbl.pack(side="right")
-
-        # Next-Steps Roadmap Card
-        guide_card = DraculaCard(
-            wrap,
-            title="How Your Workflow Proceeds After Setup",
-            accent=Dracula.GREEN,
-        )
-        guide_card.pack(fill="x", pady=(0, 14))
-
-        tk.Label(
-            guide_card,
-            text=(
-                "1. Step 1 — Collect Handwriting: Write A-Z, a-z, 0-9 & symbols on a printable sheet (and take 1 photo), "
-                "plus upload PDFs/photos with your handwriting.\n"
-                "2. Step 2 — Blank Templates (Optional): Upload photos of your blank notebook pages (or generate digital ruled sheets in 1 click).\n"
-                "3. Step 3 — Render Assignment: Pick your .docx / .pdf / .txt / .md assignment and turn it into handwritten pages.\n"
-                "4. Step 4 — DSA Diagrams: Draw binary trees, graphs, tables & arrays in your own ink."
-            ),
-            fg=Dracula.YELLOW,
-            bg=Dracula.SURFACE,
-            font=FONTS["body"],
-            justify="left",
-            wraplength=840,
-            anchor="w",
-        ).pack(fill="x")
-
+    def _sync_radios(self):
+        self.radio_a.setChecked(self._selected_opt == "A")
+        self.radio_b.setChecked(self._selected_opt == "B")
+        self.radio_both.setChecked(self._selected_opt == "BOTH")
+        self.radio_cuda.setChecked(self._torch_variant == "cuda124")
+        self.radio_cpu.setChecked(self._torch_variant != "cuda124")
         self._refresh_card_borders()
 
-    def _choose(self, opt: str):
-        self.selected_opt.set(opt)
+    def _set_choice(self, opt: str):
+        self._selected_opt = opt
         self._refresh_card_borders()
 
     def _refresh_card_borders(self):
-        sel = self.selected_opt.get()
-        self.card_a.configure(highlightbackground=Dracula.CYAN if sel in ("A", "BOTH") else Dracula.BORDER, highlightthickness=2 if sel in ("A", "BOTH") else 1)
-        self.card_b.configure(highlightbackground=Dracula.ORANGE if sel in ("B", "BOTH") else Dracula.BORDER, highlightthickness=2 if sel in ("B", "BOTH") else 1)
+        a_on = self._selected_opt in ("A", "BOTH")
+        b_on = self._selected_opt in ("B", "BOTH")
+        self.card_a.setProperty("active", "true" if a_on else "false")
+        self.card_b.setProperty("active", "true" if b_on else "false")
+        for w in (self.card_a, self.card_b):
+            w.style().unpolish(w)
+            w.style().polish(w)
 
     def refresh_status(self, env: EnvStatus):
         self.hw_badge.update_badge(
@@ -309,13 +253,10 @@ class WelcomeSetupView(ScrollableFrame):
             "green" if env.has_nvidia_gpu else "orange",
         )
         if not env.has_nvidia_gpu and not self.backend.config.get("setup_completed"):
-            self.torch_variant.set("cpu")
+            self._torch_variant = "cpu"
+            self.radio_cpu.setChecked(True)
 
-        if env.option_a_ready:
-            self.badge_a.update_badge("INSTALLED & READY", "green")
-        else:
-            self.badge_a.update_badge("RECOMMENDED (~180 MB)", "cyan")
-
+        self.badge_a.update_badge("INSTALLED & READY" if env.option_a_ready else "RECOMMENDED (~180 MB)", "green" if env.option_a_ready else "cyan")
         if env.option_b_ready:
             self.badge_b.update_badge("INSTALLED & WEIGHTS READY", "green")
         elif env.option_b_packages_ready:
@@ -323,15 +264,13 @@ class WelcomeSetupView(ScrollableFrame):
         else:
             self.badge_b.update_badge("DEEP LEARNING (~4.5+ GB)", "orange")
 
-        if env.option_a_ready or env.option_b_ready:
-            self.continue_btn.configure(text="Environment Ready — Go to Step 1 ->")
-        else:
-            self.continue_btn.configure(text="Skip / Explore App ->")
+        self.continue_btn.setText("Environment Ready — Go to Step 1 ->" if (env.option_a_ready or env.option_b_ready) else "Skip / Explore App ->")
 
     def _on_install_clicked(self):
-        opt = self.selected_opt.get()
-        variant = self.torch_variant.get()
-        self.status_lbl.configure(text=f"Installing Option {opt} dependencies...", fg=Dracula.YELLOW)
+        opt = self._selected_opt
+        variant = self._torch_variant
+        self.status_lbl.setText(f"Installing Option {opt}...")
+        self.status_lbl.setStyleSheet(f"color: {Palette.YELLOW}; background: transparent;")
 
         def job(log):
             return self.backend.install_option(
@@ -344,11 +283,13 @@ class WelcomeSetupView(ScrollableFrame):
 
         def done(rc):
             if rc == 0:
-                self.status_lbl.configure(text=f"Option {opt} is installed and ready!", fg=Dracula.GREEN)
+                self.status_lbl.setText(f"Option {opt} installed cleanly!")
+                self.status_lbl.setStyleSheet(f"color: {Palette.GREEN}; background: transparent;")
                 self.app.refresh_all_views()
                 self.app.show_view("collect")
             else:
-                self.status_lbl.configure(text=f"Setup exited with code {rc}. Check log drawer.", fg=Dracula.RED)
+                self.status_lbl.setText(f"Setup exited ({rc}). Open logs below.")
+                self.status_lbl.setStyleSheet(f"color: {Palette.RED}; background: transparent;")
 
         self.app.run_background_task(f"Setup Option {opt}", job, done)
 
@@ -358,167 +299,171 @@ class WelcomeSetupView(ScrollableFrame):
         self.app.show_view("collect")
 
 
-class SettingsView(ScrollableFrame):
-    """Settings view for installing Option A / B anytime, inspecting packages, and managing folders."""
+class SettingsView(SmoothScrollPage):
+    """Settings view for adding/downloading Option A or B later and managing workspace folders."""
 
-    def __init__(self, master, backend: AppBackend, app_ctrl):
-        super().__init__(master, bg=Dracula.BACKGROUND)
+    def __init__(self, backend: AppBackend, app_ctrl, parent=None):
+        super().__init__(parent)
         self.backend = backend
         self.app = app_ctrl
-        self.torch_variant = tk.StringVar(value=self.backend.config.get("pytorch_variant", "cuda124"))
-        self._pkg_labels: dict[str, tk.Label] = {}
-        self._weight_labels: dict[str, tk.Label] = {}
+        self._torch_variant = self.backend.config.get("pytorch_variant", "cuda124")
+        self._pkg_pills: dict[str, QLabel] = {}
+        self._weight_pills: dict[str, QLabel] = {}
         self._build_ui()
 
     def _build_ui(self):
-        wrap = tk.Frame(self.inner, bg=Dracula.BACKGROUND, padx=26, pady=22)
-        wrap.pack(fill="both", expand=True)
+        lay = self.page_layout
 
-        hdr = tk.Frame(wrap, bg=Dracula.BACKGROUND)
-        hdr.pack(fill="x", pady=(0, 14))
-        tk.Label(hdr, text="Settings & Option Downloader", fg=Dracula.FOREGROUND, bg=Dracula.BACKGROUND, font=FONTS["h1"]).pack(side="left")
-        DraculaButton(hdr, text="Refresh Diagnostics", variant="secondary", command=self.app.refresh_all_views).pack(side="right", padx=(8, 0))
-        DraculaButton(hdr, text="Re-open Setup Wizard", variant="outline_purple", command=lambda: self.app.show_view("setup")).pack(side="right")
+        hdr = QHBoxLayout()
+        t = QLabel("Settings & Option Downloader")
+        t.setObjectName("PageTitle")
+        hdr.addWidget(t)
+        hdr.addStretch(1)
+        b_wiz = AnimatedButton("Re-open Setup Wizard", "outline_purple")
+        b_wiz.clicked.connect(lambda: self.app.show_view("setup"))
+        hdr.addWidget(b_wiz)
+        b_ref = AnimatedButton("Refresh Diagnostics", "secondary")
+        b_ref.clicked.connect(lambda: (self.backend.refresh_hardware_async(self.app.trigger_refresh_from_thread), self.app.refresh_all_views()))
+        hdr.addWidget(b_ref)
+        lay.addLayout(hdr)
 
-        # Environment Overview
-        env_card = DraculaCard(wrap, title="Environment & Hardware Diagnostics", accent=Dracula.CYAN, badge_text="CHECKING", badge_tone="comment")
-        env_card.pack(fill="x", pady=(0, 14))
-        self.env_card = env_card
+        # Environment card
+        self.env_card = CardFrame("Environment & Hardware Diagnostics", accent=Palette.CYAN, badge_text="CHECKING", badge_tone="muted")
+        self.env_lbl = QLabel("")
+        self.env_lbl.setObjectName("MonoPill")
+        self.env_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.env_card.body_layout.addWidget(self.env_lbl)
+        lay.addWidget(self.env_card)
 
-        self.env_info_lbl = tk.Label(env_card, text="", fg=Dracula.FOREGROUND, bg=Dracula.SURFACE, font=FONTS["mono"], justify="left", anchor="w")
-        self.env_info_lbl.pack(fill="x")
-
-        # Option A Card
-        opt_a_card = DraculaCard(
-            wrap,
-            title="Option A: Personal Glyph Engine Packages (~180 MB)",
-            subtitle="Lightweight CPU libraries required by setup_glyphs.py, 3_render_on_template.py, dsa_diagram_renderer.py, and generate_specimen_pdf.py.",
-            accent=Dracula.CYAN,
+        # Option A card
+        self.opt_a_card = CardFrame(
+            "Option A: Personal Glyph Engine Packages (~180 MB)",
+            "Lightweight CPU libraries required by calibration sheet extraction, notebook rendering, and DSA diagrams.",
+            accent=Palette.CYAN,
             badge_text="...",
         )
-        opt_a_card.pack(fill="x", pady=(0, 14))
-        self.opt_a_card = opt_a_card
-
-        grid_a = tk.Frame(opt_a_card, bg=Dracula.SURFACE)
-        grid_a.pack(fill="x", pady=(0, 10))
+        grid_a = QGridLayout()
+        grid_a.setSpacing(8)
         for i, pkg in enumerate(["opencv-python", "pillow", "numpy", "scipy", "PyMuPDF", "matplotlib", "tqdm"]):
-            lbl = tk.Label(grid_a, text=f"• {pkg}: ?", fg=Dracula.COMMENT, bg=Dracula.SIDEBAR, font=FONTS["mono_small"], padx=10, pady=4)
-            lbl.grid(row=i // 4, column=i % 4, padx=4, pady=4, sticky="w")
-            self._pkg_labels[f"A:{pkg}"] = lbl
+            pill = QLabel(f"• {pkg}: ?")
+            pill.setStyleSheet(
+                f"background-color: {Palette.SIDEBAR}; border: 1px solid {Palette.BORDER}; border-radius: 8px; "
+                f"padding: 5px 10px; font-family: '{MONO_FONT}', monospace; font-size: 8.5pt;"
+            )
+            grid_a.addWidget(pill, i // 4, i % 4)
+            self._pkg_pills[f"A:{pkg}"] = pill
+        self.opt_a_card.body_layout.addLayout(grid_a)
+        btn_a = AnimatedButton("Download / Verify Option A Packages", "cyan")
+        btn_a.clicked.connect(lambda: self._run_install("A", packages=True, weights=False))
+        self.opt_a_card.body_layout.addWidget(btn_a, 0, Qt.AlignmentFlag.AlignLeft)
+        lay.addWidget(self.opt_a_card)
 
-        DraculaButton(
-            opt_a_card,
-            text="Download / Verify Option A Packages",
-            variant="cyan",
-            command=lambda: self._run_install("A", packages=True, weights=False),
-        ).pack(anchor="w")
-
-        # Option B Card
-        opt_b_card = DraculaCard(
-            wrap,
-            title="Option B: DiffusionPen + TrOCR + PaddleOCR (~5+ GB)",
-            subtitle="Download or upgrade Option B anytime! Includes PyTorch, PaddleOCR word detector, TrOCR transcription, and pretrained DiffusionPen / Stable Diffusion weights.",
-            accent=Dracula.ORANGE,
+        # Option B card
+        self.opt_b_card = CardFrame(
+            "Option B: DiffusionPen + TrOCR + PaddleOCR (~5+ GB)",
+            "Download or upgrade Option B anytime later: PyTorch, PaddleOCR detector, TrOCR transcription, and pretrained checkpoints.",
+            accent=Palette.ORANGE,
             badge_text="...",
         )
-        opt_b_card.pack(fill="x", pady=(0, 14))
-        self.opt_b_card = opt_b_card
 
-        backend_row = tk.Frame(opt_b_card, bg=Dracula.SIDEBAR, padx=10, pady=8)
-        backend_row.pack(fill="x", pady=(0, 10))
-        tk.Label(backend_row, text="PyTorch Build:", fg=Dracula.CYAN, bg=Dracula.SIDEBAR, font=FONTS["h3"]).pack(side="left", padx=(0, 12))
-        for val, label in [("cuda124", "NVIDIA CUDA 12.4"), ("cpu", "CPU Only")]:
-            tk.Radiobutton(
-                backend_row,
-                text=label,
-                variable=self.torch_variant,
-                value=val,
-                fg=Dracula.FOREGROUND,
-                bg=Dracula.SIDEBAR,
-                activebackground=Dracula.SIDEBAR,
-                selectcolor=Dracula.CURRENT_LINE,
-                font=FONTS["body"],
-            ).pack(side="left", padx=(0, 14))
+        cu_box = QFrame()
+        cu_box.setObjectName("SubPanel")
+        cu_l = QHBoxLayout(cu_box)
+        cu_l.setContentsMargins(12, 8, 12, 8)
+        cu_lbl = QLabel("PyTorch Compute Build:")
+        cu_lbl.setStyleSheet(f"color: {Palette.CYAN}; font-weight: 600; background: transparent;")
+        cu_l.addWidget(cu_lbl)
+        self.cuda_r = QRadioButton("NVIDIA CUDA 12.4")
+        self.cpu_r = QRadioButton("CPU Only")
+        self.cuda_r.setChecked(self._torch_variant == "cuda124")
+        self.cpu_r.setChecked(self._torch_variant != "cuda124")
+        self.cuda_r.toggled.connect(lambda on: on and setattr(self, "_torch_variant", "cuda124"))
+        self.cpu_r.toggled.connect(lambda on: on and setattr(self, "_torch_variant", "cpu"))
+        cu_l.addWidget(self.cuda_r)
+        cu_l.addWidget(self.cpu_r)
+        cu_l.addStretch(1)
+        self.opt_b_card.body_layout.addWidget(cu_box)
 
-        grid_b = tk.Frame(opt_b_card, bg=Dracula.SURFACE)
-        grid_b.pack(fill="x", pady=(0, 8))
+        grid_b = QGridLayout()
+        grid_b.setSpacing(8)
         for i, pkg in enumerate(["torch", "torchvision", "diffusers", "transformers", "accelerate", "huggingface_hub", "paddleocr", "paddlepaddle", "timm"]):
-            lbl = tk.Label(grid_b, text=f"• {pkg}: ?", fg=Dracula.COMMENT, bg=Dracula.SIDEBAR, font=FONTS["mono_small"], padx=10, pady=4)
-            lbl.grid(row=i // 3, column=i % 3, padx=4, pady=4, sticky="w")
-            self._pkg_labels[f"B:{pkg}"] = lbl
+            pill = QLabel(f"• {pkg}: ?")
+            pill.setStyleSheet(
+                f"background-color: {Palette.SIDEBAR}; border: 1px solid {Palette.BORDER}; border-radius: 8px; "
+                f"padding: 5px 10px; font-family: '{MONO_FONT}', monospace; font-size: 8.5pt;"
+            )
+            grid_b.addWidget(pill, i // 3, i % 3)
+            self._pkg_pills[f"B:{pkg}"] = pill
+        self.opt_b_card.body_layout.addLayout(grid_b)
 
-        tk.Label(opt_b_card, text="Pretrained Model Weights (download_weights.py):", fg=Dracula.YELLOW, bg=Dracula.SURFACE, font=FONTS["h3"]).pack(anchor="w", pady=(6, 4))
-        grid_w = tk.Frame(opt_b_card, bg=Dracula.SURFACE)
-        grid_w.pack(fill="x", pady=(0, 10))
-        for i, (key, title) in enumerate([
+        wl = QLabel("Pretrained Model Weights (download_weights.py):")
+        wl.setStyleSheet(f"color: {Palette.YELLOW}; font-weight: 600; padding-top: 4px; background: transparent;")
+        self.opt_b_card.body_layout.addWidget(wl)
+
+        grid_w = QGridLayout()
+        grid_w.setSpacing(8)
+        for i, (key, label) in enumerate([
             ("diffusionpen", "konnik/DiffusionPen Checkpoints"),
             ("sd15", "Stable Diffusion v1.5 VAE & Scheduler"),
             ("canine", "google/canine-c Text Encoder"),
             ("trocr", "microsoft/trocr-large-handwritten"),
         ]):
-            lbl = tk.Label(grid_w, text=f"• {title}: ?", fg=Dracula.COMMENT, bg=Dracula.SIDEBAR, font=FONTS["mono_small"], padx=10, pady=4)
-            lbl.grid(row=i // 2, column=i % 2, padx=4, pady=4, sticky="w")
-            self._weight_labels[key] = lbl
+            pill = QLabel(f"• {label}: ?")
+            pill.setStyleSheet(
+                f"background-color: {Palette.SIDEBAR}; border: 1px solid {Palette.BORDER}; border-radius: 8px; "
+                f"padding: 6px 10px; font-family: '{MONO_FONT}', monospace; font-size: 8.5pt;"
+            )
+            grid_w.addWidget(pill, i // 2, i % 2)
+            self._weight_pills[key] = pill
+        self.opt_b_card.body_layout.addLayout(grid_w)
 
-        btns_b = tk.Frame(opt_b_card, bg=Dracula.SURFACE)
-        btns_b.pack(fill="x")
-        DraculaButton(
-            btns_b,
-            text="Download Full Option B (Packages + Weights)",
-            variant="orange",
-            command=lambda: self._run_install("B", packages=True, weights=True),
-        ).pack(side="left", padx=(0, 8))
-        DraculaButton(
-            btns_b,
-            text="Install Option B Packages Only",
-            variant="secondary",
-            command=lambda: self._run_install("B", packages=True, weights=False),
-        ).pack(side="left", padx=(0, 8))
-        DraculaButton(
-            btns_b,
-            text="Download Pretrained Weights Only",
-            variant="outline_purple",
-            command=lambda: self._run_install("B", packages=False, weights=True),
-        ).pack(side="left")
+        row_b = QHBoxLayout()
+        row_b.setSpacing(8)
+        b_full = AnimatedButton("Download Full Option B (Packages + Weights)", "orange")
+        b_full.clicked.connect(lambda: self._run_install("B", packages=True, weights=True))
+        b_pkgs = AnimatedButton("Install Option B Packages Only", "secondary")
+        b_pkgs.clicked.connect(lambda: self._run_install("B", packages=True, weights=False))
+        b_wts = AnimatedButton("Download Pretrained Weights Only", "outline_purple")
+        b_wts.clicked.connect(lambda: self._run_install("B", packages=False, weights=True))
+        row_b.addWidget(b_full)
+        row_b.addWidget(b_pkgs)
+        row_b.addWidget(b_wts)
+        row_b.addStretch(1)
+        self.opt_b_card.body_layout.addLayout(row_b)
+        lay.addWidget(self.opt_b_card)
 
-        # Workspace Folders & Cache Card
-        folders_card = DraculaCard(wrap, title="Workspace Folders & Cache Maintenance", accent=Dracula.PINK)
-        folders_card.pack(fill="x", pady=(0, 12))
-
-        frow = tk.Frame(folders_card, bg=Dracula.SURFACE)
-        frow.pack(fill="x", pady=(0, 8))
+        # Workspace Maintenance Card
+        f_card = CardFrame("Workspace Folders & Cache Maintenance", accent=Palette.PINK)
+        f_row1 = QHBoxLayout()
+        f_row1.setSpacing(8)
         for label, rel in [
-            ("Raw Assignments / Sheet", "data/raw_assignments"),
+            ("Raw Assignments", "data/raw_assignments"),
             ("User Glyphs", "data/user_glyphs"),
             ("Blank Templates", "data/blank_templates"),
-            ("Input Documents", "input_pdfs"),
+            ("Input Docs", "input_pdfs"),
             ("Output Pages", "output_pages"),
         ]:
-            DraculaButton(
-                frow,
-                text=label,
-                variant="outline_cyan",
-                padx=10,
-                pady=5,
-                font=FONTS["small"],
-                command=lambda r=rel: open_path_in_os(self.backend.workspace / r),
-            ).pack(side="left", padx=(0, 6))
+            b = AnimatedButton(label, "outline_cyan", compact=True)
+            b.clicked.connect(lambda _c=False, r=rel: open_path_in_os(self.backend.workspace / r))
+            f_row1.addWidget(b)
+        f_row1.addStretch(1)
+        f_card.body_layout.addLayout(f_row1)
 
-        DraculaButton(
-            folders_card,
-            text="Open Workspace Root Folder",
-            variant="secondary",
-            command=lambda: open_path_in_os(self.backend.workspace),
-        ).pack(side="left", padx=(0, 8))
-        DraculaButton(
-            folders_card,
-            text="Clear Extracted Temp Cache (.cache/tools)",
-            variant="danger",
-            command=self._clear_temp_tools,
-        ).pack(side="left")
+        f_row2 = QHBoxLayout()
+        f_row2.setSpacing(8)
+        b_root = AnimatedButton("Open Workspace Root", "secondary")
+        b_root.clicked.connect(lambda: open_path_in_os(self.backend.workspace))
+        b_clr = AnimatedButton("Clear Temp Tools Cache (.cache/tools)", "danger")
+        b_clr.clicked.connect(self._clear_tools)
+        f_row2.addWidget(b_root)
+        f_row2.addWidget(b_clr)
+        f_row2.addStretch(1)
+        f_card.body_layout.addLayout(f_row2)
+        lay.addWidget(f_card)
+        lay.addStretch(1)
 
     def _run_install(self, opt: str, packages: bool, weights: bool):
-        variant = self.torch_variant.get()
+        variant = self._torch_variant
 
         def job(log):
             return self.backend.install_option(
@@ -531,7 +476,7 @@ class SettingsView(ScrollableFrame):
 
         self.app.run_background_task(f"Settings Install Option {opt}", job, lambda _rc: self.app.refresh_all_views())
 
-    def _clear_temp_tools(self):
+    def _clear_tools(self):
         tools_dir = self.backend.cache_dir / "tools"
         if tools_dir.exists():
             shutil.rmtree(tools_dir, ignore_errors=True)
@@ -539,30 +484,41 @@ class SettingsView(ScrollableFrame):
         self.app.refresh_all_views()
 
     def refresh_status(self, env: EnvStatus):
-        venv_str = str(env.venv_python) if env.venv_python else "Not created yet (.venv will auto-create on setup)"
-        uv_str = str(env.uv_path) if env.uv_path else "Auto-downloads when needed"
-        self.env_info_lbl.configure(
-            text=(
-                f"Workspace Root : {env.workspace}\n"
-                f"Python (.venv) : {venv_str}\n"
-                f"uv Installer   : {uv_str}\n"
-                f"Hardware GPU   : {env.gpu_name}  |  PyTorch CUDA Ready: {'Yes' if env.torch_cuda_ready else 'No'}"
-            )
+        venv_s = str(env.venv_python) if env.venv_python else "Not created yet (auto-creates on setup)"
+        uv_s = str(env.uv_path) if env.uv_path else "Auto-downloads when needed"
+        self.env_lbl.setText(
+            f"Workspace Root : {env.workspace}\n"
+            f"Python (.venv) : {venv_s}\n"
+            f"uv Installer   : {uv_s}\n"
+            f"Hardware GPU   : {env.gpu_name}  |  PyTorch CUDA Ready: {'Yes' if env.torch_cuda_ready else 'No'}"
         )
         if self.env_card.badge:
-            self.env_card.badge.update_badge("CUDA ACTIVE" if env.torch_cuda_ready else ("GPU PRESENT" if env.has_nvidia_gpu else "CPU MODE"), "green" if env.torch_cuda_ready else "cyan")
+            self.env_card.badge.update_badge(
+                "CUDA ACTIVE" if env.torch_cuda_ready else ("GPU PRESENT" if env.has_nvidia_gpu else "CPU MODE"),
+                "green" if env.torch_cuda_ready else "cyan",
+            )
 
         for pkg, ok in env.option_a_modules.items():
-            lbl = self._pkg_labels.get(f"A:{pkg}")
-            if lbl:
-                lbl.configure(text=f"• {pkg}: {'OK' if ok else 'Missing'}", fg=Dracula.GREEN if ok else Dracula.RED)
+            pill = self._pkg_pills.get(f"A:{pkg}")
+            if pill:
+                col = Palette.GREEN if ok else Palette.RED
+                pill.setText(f"• {pkg}: {'OK' if ok else 'Missing'}")
+                pill.setStyleSheet(
+                    f"color: {col}; background-color: {Palette.SIDEBAR}; border: 1px solid {Palette.BORDER}; "
+                    f"border-radius: 8px; padding: 5px 10px; font-family: '{MONO_FONT}', monospace; font-size: 8.5pt;"
+                )
         if self.opt_a_card.badge:
             self.opt_a_card.badge.update_badge("READY" if env.option_a_ready else "INCOMPLETE", "green" if env.option_a_ready else "red")
 
         for pkg, ok in env.option_b_modules.items():
-            lbl = self._pkg_labels.get(f"B:{pkg}")
-            if lbl:
-                lbl.configure(text=f"• {pkg}: {'OK' if ok else 'Missing'}", fg=Dracula.GREEN if ok else Dracula.ORANGE)
+            pill = self._pkg_pills.get(f"B:{pkg}")
+            if pill:
+                col = Palette.GREEN if ok else Palette.ORANGE
+                pill.setText(f"• {pkg}: {'OK' if ok else 'Missing'}")
+                pill.setStyleSheet(
+                    f"color: {col}; background-color: {Palette.SIDEBAR}; border: 1px solid {Palette.BORDER}; "
+                    f"border-radius: 8px; padding: 5px 10px; font-family: '{MONO_FONT}', monospace; font-size: 8.5pt;"
+                )
 
         w_map = {
             "diffusionpen": ("konnik/DiffusionPen Checkpoints", env.weight_diffusionpen),
@@ -571,10 +527,14 @@ class SettingsView(ScrollableFrame):
             "trocr": ("microsoft/trocr-large-handwritten", env.weight_trocr),
         }
         for key, (label, ok) in w_map.items():
-            lbl = self._weight_labels.get(key)
-            if lbl:
-                lbl.configure(text=f"• {label}: {'Cached' if ok else 'Not Downloaded'}", fg=Dracula.GREEN if ok else Dracula.ORANGE)
-
+            pill = self._weight_pills.get(key)
+            if pill:
+                col = Palette.GREEN if ok else Palette.ORANGE
+                pill.setText(f"• {label}: {'Cached' if ok else 'Not Downloaded'}")
+                pill.setStyleSheet(
+                    f"color: {col}; background-color: {Palette.SIDEBAR}; border: 1px solid {Palette.BORDER}; "
+                    f"border-radius: 8px; padding: 6px 10px; font-family: '{MONO_FONT}', monospace; font-size: 8.5pt;"
+                )
         if self.opt_b_card.badge:
             if env.option_b_ready:
                 self.opt_b_card.badge.update_badge("FULL READY", "green")

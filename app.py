@@ -1,220 +1,241 @@
 """
-Handwriting Automator — Official Dracula Theme Desktop Application
+Handwriting Automator — Fast Native Desktop Application (PySide6)
 Single entry point for both `python app.py` and compiled `HandwritingAutomator.exe`.
 """
 
-import queue
+import os
 import sys
 import threading
-import tkinter as tk
 from pathlib import Path
-from tkinter import messagebox, ttk
 
-from gui.backend import AppBackend, EnvStatus
-from gui.theme import Dracula, FONTS, apply_dark_titlebar, configure_ttk_styles, enable_windows_dpi_awareness
+from PySide6.QtCore import QEasingCurve, QPropertyAnimation, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QIcon, QTextCharFormat, QTextCursor
+from PySide6.QtWidgets import (
+    QApplication,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QMainWindow,
+    QMessageBox,
+    QTextEdit,
+    QVBoxLayout,
+    QWidget,
+)
+
+from gui.backend import AppBackend
+from gui.theme import MONO_FONT, Palette, UI_FONT, apply_app_theme, apply_dark_titlebar
 from gui.views_collect import CollectHandwritingView
 from gui.views_diagrams import DsaDiagramStudioView
 from gui.views_render import RenderStudioView
 from gui.views_setup import SettingsView, WelcomeSetupView
 from gui.views_templates import BlankTemplatesView
-from gui.widgets import DraculaBadge, DraculaButton
+from gui.widgets import (
+    AnimatedButton,
+    AnimatedStackedWidget,
+    ShimmerProgressBar,
+    SlidingNavRail,
+    StatusBadge,
+)
 
 
-class HandwritingAutomatorApp:
-    """Main Dracula desktop shell coordinating workflow navigation, tasks, and live log streaming."""
+class HandwritingAutomatorWindow(QMainWindow):
+    """Fast-booting rounded studio shell with smooth animated view & drawer transitions."""
 
-    def __init__(self, root: tk.Tk):
-        self.root = root
+    _sig_log = Signal(str)
+    _sig_task_done = Signal(str, int, object)
+    _sig_refresh_hw = Signal()
+
+    def __init__(self):
+        super().__init__()
         self.backend = AppBackend()
-        self._ui_queue: queue.Queue = queue.Queue()
         self._task_running = False
         self._log_visible = False
-        self._views: dict[str, tk.Frame] = {}
-        self._nav_buttons: dict[str, tuple[tk.Frame, tk.Label, tk.Label]] = {}
-        self._active_view = "setup"
+        self._view_keys: list[str] = ["setup", "collect", "templates", "render", "diagrams", "settings"]
+        self._views: dict[str, QWidget] = {}
+
+        self._sig_log.connect(self._write_log_line)
+        self._sig_task_done.connect(self._on_task_finished)
+        self._sig_refresh_hw.connect(self.refresh_all_views)
 
         self._configure_window()
         self._build_layout()
         self.refresh_all_views()
 
-        # Open Welcome Setup Wizard if setup not completed or core deps missing, else Render Studio / Step 1
         env = self.backend.probe_environment()
         if not self.backend.config.get("setup_completed", False) or (not env.option_a_ready and not env.option_b_ready):
-            self.show_view("setup")
+            self.show_view("setup", animate=False)
         elif env.total_glyphs == 0:
-            self.show_view("collect")
+            self.show_view("collect", animate=False)
         else:
-            self.show_view("render")
+            self.show_view("render", animate=False)
 
-        self.root.after(45, self._poll_ui_queue)
-        self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+        # Probe GPU / PyTorch CUDA asynchronously 40ms AFTER first frame paints cleanly
+        QTimer.singleShot(40, lambda: self.backend.refresh_hardware_async(self.trigger_refresh_from_thread))
 
     def _configure_window(self):
-        self.root.title("Handwriting Automator — Dracula Studio")
-        self.root.geometry("1280x840")
-        self.root.minsize(1040, 680)
-        self.root.configure(bg=Dracula.BACKGROUND)
+        self.setWindowTitle("Handwriting Automator")
+        self.resize(1300, 850)
+        self.setMinimumSize(1060, 690)
+
         base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
         icon_path = base / "assets" / "app_icon.ico"
         if icon_path.exists():
-            try:
-                self.root.iconbitmap(str(icon_path))
-            except Exception:
-                pass
-        configure_ttk_styles(self.root)
-        apply_dark_titlebar(self.root)
+            self.setWindowIcon(QIcon(str(icon_path)))
+
+        apply_dark_titlebar(self)
 
     def _build_layout(self):
-        # Root Vertical Split: Main Workspace + Bottom Log Drawer
-        self.shell = tk.Frame(self.root, bg=Dracula.BACKGROUND)
-        self.shell.pack(fill="both", expand=True)
+        root_w = QWidget()
+        root_lay = QVBoxLayout(root_w)
+        root_lay.setContentsMargins(0, 0, 0, 0)
+        root_lay.setSpacing(0)
 
-        body = tk.Frame(self.shell, bg=Dracula.BACKGROUND)
-        body.pack(fill="both", expand=True)
+        body = QHBoxLayout()
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(0)
 
-        # --- Left Navigation Sidebar ---
-        self.sidebar = tk.Frame(body, width=265, bg=Dracula.SIDEBAR, highlightbackground=Dracula.BORDER, highlightthickness=1)
-        self.sidebar.pack(side="left", fill="y")
-        self.sidebar.pack_propagate(False)
+        # Left Sidebar
+        sidebar = QFrame()
+        sidebar.setObjectName("SidePanel")
+        sidebar.setFixedWidth(268)
+        sb_l = QVBoxLayout(sidebar)
+        sb_l.setContentsMargins(12, 18, 12, 12)
+        sb_l.setSpacing(10)
 
-        brand = tk.Frame(self.sidebar, bg=Dracula.SIDEBAR, padx=16, pady=18)
-        brand.pack(fill="x")
-        tk.Label(brand, text="HANDWRITING", fg=Dracula.PURPLE, bg=Dracula.SIDEBAR, font=FONTS["h2"], anchor="w").pack(fill="x")
-        tk.Label(brand, text="AUTOMATOR", fg=Dracula.PINK, bg=Dracula.SIDEBAR, font=FONTS["hero"], anchor="w").pack(fill="x")
-        tk.Label(brand, text="Dracula Desktop Studio", fg=Dracula.COMMENT, bg=Dracula.SIDEBAR, font=FONTS["mono_small"], anchor="w").pack(fill="x", pady=(2, 0))
+        brand = QFrame()
+        brand.setStyleSheet("background: transparent;")
+        bl = QVBoxLayout(brand)
+        bl.setContentsMargins(10, 4, 10, 8)
+        bl.setSpacing(1)
+        t1 = QLabel("HANDWRITING")
+        t1.setStyleSheet(f"color: {Palette.PURPLE}; font-size: 11.5pt; font-weight: 700; letter-spacing: 1px; background: transparent;")
+        t2 = QLabel("AUTOMATOR")
+        t2.setStyleSheet(f"color: {Palette.PINK}; font-size: 19pt; font-weight: 800; background: transparent;")
+        t3 = QLabel("Desktop Studio")
+        t3.setStyleSheet(f"color: {Palette.MUTED_TEXT}; font-family: '{MONO_FONT}', monospace; font-size: 8.5pt; background: transparent;")
+        bl.addWidget(t1)
+        bl.addWidget(t2)
+        bl.addWidget(t3)
+        sb_l.addWidget(brand)
 
-        tk.Frame(self.sidebar, bg=Dracula.BORDER, height=1).pack(fill="x", padx=12, pady=(0, 12))
+        div = QFrame()
+        div.setFixedHeight(1)
+        div.setStyleSheet(f"background-color: {Palette.BORDER};")
+        sb_l.addWidget(div)
 
         nav_items = [
-            ("setup", "Engine Setup Wizard", "Option A / Option B"),
-            ("collect", "1. Handwriting & PDFs", "A-Z Sheet + Writings"),
-            ("templates", "2. Blank Templates", "Optional Paper Photos"),
-            ("render", "3. Render Assignment", "Write Out PDF / Docx"),
-            ("diagrams", "4. DSA Diagrams", "Trees, Graphs, Tables"),
-            ("settings", "Settings & Downloads", "Add Other Option Later"),
+            ("setup", "Engine Setup Wizard", "Option A / Option B", "zap"),
+            ("collect", "1. Handwriting & PDFs", "A-Z Sheet + Writings", "pen"),
+            ("templates", "2. Blank Templates", "Optional Paper Photos", "layers"),
+            ("render", "3. Render Assignment", "Write Out PDF / Docx", "file"),
+            ("diagrams", "4. DSA Diagrams", "Trees, Graphs, Tables", "diagram"),
+            ("settings", "Settings & Downloads", "Add Other Option Later", "settings"),
         ]
+        self.nav_rail = SlidingNavRail(nav_items, sidebar)
+        self.nav_rail.nav_selected.connect(self.show_view)
+        sb_l.addWidget(self.nav_rail)
+        sb_l.addStretch(1)
 
-        nav_container = tk.Frame(self.sidebar, bg=Dracula.SIDEBAR, padx=10)
-        nav_container.pack(fill="x", expand=False)
-
-        for key, title, sub in nav_items:
-            row = tk.Frame(nav_container, bg=Dracula.SIDEBAR, padx=10, pady=8, cursor="hand2")
-            row.pack(fill="x", pady=3)
-            dot = tk.Label(row, text="●", fg=Dracula.COMMENT, bg=Dracula.SIDEBAR, font=FONTS["small"], cursor="hand2")
-            dot.pack(side="left", padx=(0, 8), anchor="n", pady=2)
-
-            txt_col = tk.Frame(row, bg=Dracula.SIDEBAR, cursor="hand2")
-            txt_col.pack(side="left", fill="x", expand=True)
-            t_lbl = tk.Label(txt_col, text=title, fg=Dracula.FOREGROUND, bg=Dracula.SIDEBAR, font=FONTS["h3"], anchor="w", cursor="hand2")
-            t_lbl.pack(fill="x")
-            s_lbl = tk.Label(txt_col, text=sub, fg=Dracula.COMMENT, bg=Dracula.SIDEBAR, font=FONTS["mono_small"], anchor="w", cursor="hand2")
-            s_lbl.pack(fill="x")
-
-            for w in (row, dot, txt_col, t_lbl, s_lbl):
-                w.bind("<Button-1>", lambda _e, k=key: self.show_view(k))
-            self._nav_buttons[key] = (row, t_lbl, dot)
-
-        # Bottom Environment Summary Box inside Sidebar
-        spacer = tk.Frame(self.sidebar, bg=Dracula.SIDEBAR)
-        spacer.pack(fill="both", expand=True)
-
-        env_box = tk.Frame(
-            self.sidebar,
-            bg=Dracula.BACKGROUND,
-            highlightbackground=Dracula.BORDER,
-            highlightthickness=1,
-            padx=12,
-            pady=10,
+        # Environment Status Box in Sidebar
+        env_box = QFrame()
+        env_box.setObjectName("SubPanel")
+        env_box.setStyleSheet(
+            f"QFrame#SubPanel {{ background-color: {Palette.BACKGROUND}; border: 1px solid {Palette.BORDER}; border-radius: 12px; }}"
         )
-        env_box.pack(fill="x", padx=12, pady=12)
-        tk.Label(env_box, text="ENVIRONMENT STATUS", fg=Dracula.CYAN, bg=Dracula.BACKGROUND, font=FONTS["badge"], anchor="w").pack(fill="x", pady=(0, 6))
-        self.sb_opt_a = tk.Label(env_box, text="Option A: checking...", fg=Dracula.COMMENT, bg=Dracula.BACKGROUND, font=FONTS["mono_small"], anchor="w")
-        self.sb_opt_a.pack(fill="x")
-        self.sb_opt_b = tk.Label(env_box, text="Option B: checking...", fg=Dracula.COMMENT, bg=Dracula.BACKGROUND, font=FONTS["mono_small"], anchor="w")
-        self.sb_opt_b.pack(fill="x")
-        self.sb_glyphs = tk.Label(env_box, text="Glyphs: 0", fg=Dracula.COMMENT, bg=Dracula.BACKGROUND, font=FONTS["mono_small"], anchor="w")
-        self.sb_glyphs.pack(fill="x")
-        self.sb_gpu = tk.Label(env_box, text="Hardware: ...", fg=Dracula.COMMENT, bg=Dracula.BACKGROUND, font=FONTS["mono_small"], anchor="w", wraplength=210, justify="left")
-        self.sb_gpu.pack(fill="x", pady=(2, 0))
+        el = QVBoxLayout(env_box)
+        el.setContentsMargins(12, 10, 12, 10)
+        el.setSpacing(3)
+        eh = QLabel("ENVIRONMENT STATUS")
+        eh.setStyleSheet(f"color: {Palette.CYAN}; font-size: 8pt; font-weight: 700; background: transparent;")
+        el.addWidget(eh)
+        self.sb_opt_a = QLabel("Option A : ...")
+        self.sb_opt_b = QLabel("Option B : ...")
+        self.sb_glyphs = QLabel("Glyphs   : ...")
+        self.sb_gpu = QLabel("Device   : ...")
+        self.sb_gpu.setWordWrap(True)
+        for lbl in (self.sb_opt_a, self.sb_opt_b, self.sb_glyphs, self.sb_gpu):
+            lbl.setStyleSheet(f"font-family: '{MONO_FONT}', monospace; font-size: 8pt; background: transparent;")
+            el.addWidget(lbl)
+        sb_l.addWidget(env_box)
 
-        # --- Right Stacked Views Container ---
-        self.main_area = tk.Frame(body, bg=Dracula.BACKGROUND)
-        self.main_area.pack(side="left", fill="both", expand=True)
+        body.addWidget(sidebar)
 
+        # Stacked Animated Pages
+        self.stack = AnimatedStackedWidget()
         self._views = {
-            "setup": WelcomeSetupView(self.main_area, self.backend, self),
-            "collect": CollectHandwritingView(self.main_area, self.backend, self),
-            "templates": BlankTemplatesView(self.main_area, self.backend, self),
-            "render": RenderStudioView(self.main_area, self.backend, self),
-            "diagrams": DsaDiagramStudioView(self.main_area, self.backend, self),
-            "settings": SettingsView(self.main_area, self.backend, self),
+            "setup": WelcomeSetupView(self.backend, self),
+            "collect": CollectHandwritingView(self.backend, self),
+            "templates": BlankTemplatesView(self.backend, self),
+            "render": RenderStudioView(self.backend, self),
+            "diagrams": DsaDiagramStudioView(self.backend, self),
+            "settings": SettingsView(self.backend, self),
         }
+        for key in self._view_keys:
+            self.stack.addWidget(self._views[key])
+        body.addWidget(self.stack, 1)
 
-        # --- Bottom Collapsible Console & Task Progress Drawer ---
-        self.drawer = tk.Frame(self.shell, bg=Dracula.SIDEBAR, highlightbackground=Dracula.BORDER, highlightthickness=1)
-        self.drawer.pack(fill="x", side="bottom")
+        root_lay.addLayout(body, 1)
 
-        bar = tk.Frame(self.drawer, bg=Dracula.CURRENT_LINE, padx=12, pady=6)
-        bar.pack(fill="x")
+        # Bottom Smoothly Collapsible Console Drawer
+        drawer = QFrame()
+        drawer.setObjectName("BottomDrawer")
+        dl = QVBoxLayout(drawer)
+        dl.setContentsMargins(0, 0, 0, 0)
+        dl.setSpacing(0)
 
-        self.task_badge = DraculaBadge(bar, text="IDLE", tone="comment")
-        self.task_badge.pack(side="left", padx=(0, 8))
+        bar = QFrame()
+        bar.setObjectName("DrawerBar")
+        bar_l = QHBoxLayout(bar)
+        bar_l.setContentsMargins(14, 7, 14, 7)
+        bar_l.setSpacing(10)
 
-        self.task_lbl = tk.Label(bar, text="Ready.", fg=Dracula.FOREGROUND, bg=Dracula.CURRENT_LINE, font=FONTS["small"])
-        self.task_lbl.pack(side="left")
+        self.task_badge = StatusBadge("IDLE", "muted")
+        bar_l.addWidget(self.task_badge)
 
-        self.progress = ttk.Progressbar(bar, mode="indeterminate", length=180, style="Dracula.Horizontal.TProgressbar")
+        self.task_lbl = QLabel("Ready.")
+        self.task_lbl.setStyleSheet(f"color: {Palette.FOREGROUND}; font-size: 9.5pt; background: transparent;")
+        bar_l.addWidget(self.task_lbl)
 
-        DraculaButton(bar, text="Toggle Logs", variant="ghost", padx=8, pady=2, font=FONTS["badge"], command=self._toggle_logs).pack(side="right")
-        self.cancel_btn = DraculaButton(bar, text="Cancel Task", variant="danger", padx=8, pady=2, font=FONTS["badge"], command=self._cancel_task)
-        self.cancel_btn.configure(state="disabled")
-        self.cancel_btn.pack(side="right", padx=(0, 8))
+        self.progress = ShimmerProgressBar(bar)
+        self.progress.hide()
+        bar_l.addWidget(self.progress)
 
-        self.log_wrap = tk.Frame(self.drawer, bg=Dracula.SIDEBAR)
+        bar_l.addStretch(1)
 
-        self.log_text = tk.Text(
-            self.log_wrap,
-            height=7,
-            bg=Dracula.SIDEBAR,
-            fg=Dracula.FOREGROUND,
-            font=FONTS["mono_small"],
-            relief="flat",
-            padx=10,
-            pady=6,
-            state="disabled",
-            wrap="word",
-        )
-        log_scroll = ttk.Scrollbar(self.log_wrap, orient="vertical", command=self.log_text.yview, style="Dracula.Vertical.TScrollbar")
-        self.log_text.configure(yscrollcommand=log_scroll.set)
-        self.log_text.pack(side="left", fill="both", expand=True)
-        log_scroll.pack(side="right", fill="y")
+        self.cancel_btn = AnimatedButton("Cancel Task", "danger", compact=True)
+        self.cancel_btn.setEnabled(False)
+        self.cancel_btn.clicked.connect(self._cancel_task)
+        bar_l.addWidget(self.cancel_btn)
 
-        # Dracula log coloring tags
-        self.log_text.tag_configure("cmd", foreground=Dracula.PURPLE)
-        self.log_text.tag_configure("ok", foreground=Dracula.GREEN)
-        self.log_text.tag_configure("warn", foreground=Dracula.ORANGE)
-        self.log_text.tag_configure("err", foreground=Dracula.RED)
-        self.log_text.tag_configure("info", foreground=Dracula.CYAN)
+        self.toggle_logs_btn = AnimatedButton("Show Logs", "ghost", compact=True)
+        self.toggle_logs_btn.clicked.connect(self._toggle_logs)
+        bar_l.addWidget(self.toggle_logs_btn)
+        dl.addWidget(bar)
 
-    def show_view(self, key: str):
+        self.log_console = QTextEdit()
+        self.log_console.setObjectName("LogConsole")
+        self.log_console.setReadOnly(True)
+        self.log_console.setMaximumHeight(0)
+        self._drawer_anim = QPropertyAnimation(self.log_console, b"maximumHeight", self)
+        self._drawer_anim.setDuration(200)
+        self._drawer_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        dl.addWidget(self.log_console)
+
+        root_lay.addWidget(drawer)
+        self.setCentralWidget(root_w)
+
+    def show_view(self, key: str, animate: bool = True):
         if key not in self._views:
             return
-        self._active_view = key
-        for k, view in self._views.items():
-            if k == key:
-                view.pack(fill="both", expand=True)
-            else:
-                view.pack_forget()
+        idx = self._view_keys.index(key)
+        if animate:
+            self.stack.setCurrentIndexAnimated(idx)
+        else:
+            self.stack.setCurrentIndex(idx)
+        self.nav_rail.set_active(key, animate=animate)
 
-        for k, (row, t_lbl, _dot) in self._nav_buttons.items():
-            active = k == key
-            bg = Dracula.CURRENT_LINE if active else Dracula.SIDEBAR
-            row.configure(bg=bg)
-            t_lbl.configure(bg=bg, fg=Dracula.CYAN if active else Dracula.FOREGROUND)
-            for child in row.winfo_children():
-                child.configure(bg=bg)
-                for grand in child.winfo_children():
-                    grand.configure(bg=bg)
+    def trigger_refresh_from_thread(self):
+        self._sig_refresh_hw.emit()
 
     def refresh_all_views(self):
         env = self.backend.probe_environment()
@@ -222,72 +243,80 @@ class HandwritingAutomatorApp:
             if hasattr(view, "refresh_status"):
                 view.refresh_status(env)
 
-        # Update sidebar status indicators
-        self.sb_opt_a.configure(
-            text=f"Option A : {'Ready' if env.option_a_ready else 'Not Installed'}",
-            fg=Dracula.GREEN if env.option_a_ready else Dracula.YELLOW,
+        self.sb_opt_a.setText(f"Option A : {'Ready' if env.option_a_ready else 'Not Installed'}")
+        self.sb_opt_a.setStyleSheet(
+            f"color: {Palette.GREEN if env.option_a_ready else Palette.YELLOW}; font-family: '{MONO_FONT}', monospace; font-size: 8pt; background: transparent;"
         )
-        self.sb_opt_b.configure(
-            text=f"Option B : {'Ready' if env.option_b_ready else ('Pkgs Only' if env.option_b_packages_ready else 'Optional')}",
-            fg=Dracula.GREEN if env.option_b_ready else (Dracula.ORANGE if env.option_b_packages_ready else Dracula.COMMENT),
+        self.sb_opt_b.setText(f"Option B : {'Ready' if env.option_b_ready else ('Pkgs Only' if env.option_b_packages_ready else 'Optional')}")
+        self.sb_opt_b.setStyleSheet(
+            f"color: {Palette.GREEN if env.option_b_ready else (Palette.ORANGE if env.option_b_packages_ready else Palette.MUTED_TEXT)}; font-family: '{MONO_FONT}', monospace; font-size: 8pt; background: transparent;"
         )
-        self.sb_glyphs.configure(
-            text=f"Glyphs   : {env.total_glyphs} saved",
-            fg=Dracula.GREEN if env.total_glyphs >= 50 else Dracula.YELLOW,
+        self.sb_glyphs.setText(f"Glyphs   : {env.total_glyphs} saved")
+        self.sb_glyphs.setStyleSheet(
+            f"color: {Palette.GREEN if env.total_glyphs >= 50 else Palette.YELLOW}; font-family: '{MONO_FONT}', monospace; font-size: 8pt; background: transparent;"
         )
-        self.sb_gpu.configure(
-            text=f"Device   : {env.gpu_name}",
-            fg=Dracula.CYAN if env.has_nvidia_gpu else Dracula.COMMENT,
+        self.sb_gpu.setText(f"Device   : {env.gpu_name}")
+        self.sb_gpu.setStyleSheet(
+            f"color: {Palette.CYAN if env.has_nvidia_gpu else Palette.MUTED_TEXT}; font-family: '{MONO_FONT}', monospace; font-size: 8pt; background: transparent;"
         )
 
-        # Update sidebar nav step completion dots
-        dots = {
-            "setup": Dracula.GREEN if (env.option_a_ready or env.option_b_ready) else Dracula.YELLOW,
-            "collect": Dracula.GREEN if (env.total_glyphs >= 50 or env.processed_words_count > 0) else Dracula.ORANGE,
-            "templates": Dracula.GREEN if env.templates_count > 0 else Dracula.CYAN,
-            "render": Dracula.GREEN if env.output_pdfs_count > 0 else (Dracula.PURPLE if env.input_docs_count > 0 else Dracula.COMMENT),
-            "diagrams": Dracula.PINK,
-            "settings": Dracula.CYAN,
-        }
-        for k, (_row, _tl, dot) in self._nav_buttons.items():
-            dot.configure(fg=dots.get(k, Dracula.COMMENT))
+        self.nav_rail.set_dot("setup", Palette.GREEN if (env.option_a_ready or env.option_b_ready) else Palette.YELLOW)
+        self.nav_rail.set_dot("collect", Palette.GREEN if (env.total_glyphs >= 50 or env.processed_words_count > 0) else Palette.ORANGE)
+        self.nav_rail.set_dot("templates", Palette.GREEN if env.templates_count > 0 else Palette.CYAN)
+        self.nav_rail.set_dot("render", Palette.GREEN if env.output_pdfs_count > 0 else (Palette.PURPLE if env.input_docs_count > 0 else Palette.COMMENT))
+        self.nav_rail.set_dot("diagrams", Palette.PINK)
+        self.nav_rail.set_dot("settings", Palette.CYAN)
 
     def append_log(self, line: str):
-        self._ui_queue.put(("log", line))
+        self._sig_log.emit(line)
 
     def _write_log_line(self, line: str):
-        tag = None
         low = line.lower()
+        color = Palette.FOREGROUND
         if line.startswith("$ "):
-            tag = "cmd"
+            color = Palette.PURPLE
         elif any(t in low for t in ("[error]", "traceback", "failed", "exception")):
-            tag = "err"
+            color = Palette.RED
         elif any(t in low for t in ("[warning]", "warning:")):
-            tag = "warn"
+            color = Palette.ORANGE
         elif any(t in low for t in ("[success]", "[done]", "[ok]", "passed", "successfully")):
-            tag = "ok"
+            color = Palette.GREEN
         elif line.startswith("==="):
-            tag = "info"
+            color = Palette.CYAN
 
-        self.log_text.configure(state="normal")
-        self.log_text.insert("end", line + "\n", tag)
-        self.log_text.see("end")
-        self.log_text.configure(state="disabled")
+        fmt = QTextCharFormat()
+        fmt.setForeground(QColor(color))
+        cursor = self.log_console.textCursor()
+        cursor.movePosition(QTextCursor.MoveOperation.End)
+        cursor.insertText(line + "\n", fmt)
+        self.log_console.setTextCursor(cursor)
+        self.log_console.ensureCursorVisible()
+
+    def _set_logs_open(self, open_drawer: bool):
+        if self._log_visible == open_drawer:
+            return
+        self._log_visible = open_drawer
+        self.toggle_logs_btn.setText("Hide Logs" if open_drawer else "Show Logs")
+        self._drawer_anim.stop()
+        self._drawer_anim.setStartValue(self.log_console.maximumHeight())
+        self._drawer_anim.setEndValue(168 if open_drawer else 0)
+        self._drawer_anim.start()
+
+    def _toggle_logs(self):
+        self._set_logs_open(not self._log_visible)
 
     def run_background_task(self, title: str, fn, on_done=None):
         if self._task_running:
-            messagebox.showinfo("Task Busy", "Another task is currently running. Wait for it to finish or click Cancel Task.")
+            QMessageBox.information(self, "Task Busy", "Another task is running. Wait for completion or click Cancel Task.")
             return
 
         self._task_running = True
         self.task_badge.update_badge("RUNNING", "purple")
-        self.task_lbl.configure(text=title, fg=Dracula.CYAN)
-        self.cancel_btn.configure(state="normal")
-        self.progress.pack(side="left", padx=(14, 8))
-        self.progress.start(12)
-        if not self._log_visible:
-            self._toggle_logs()
-
+        self.task_lbl.setText(title)
+        self.task_lbl.setStyleSheet(f"color: {Palette.CYAN}; font-size: 9.5pt; background: transparent;")
+        self.cancel_btn.setEnabled(True)
+        self.progress.start()
+        self._set_logs_open(True)
         self._write_log_line(f"=== Started: {title} ===")
 
         def worker():
@@ -297,58 +326,48 @@ class HandwritingAutomatorApp:
             except Exception as exc:
                 self.append_log(f"[Error] {exc}")
                 rc = 1
-            self._ui_queue.put(("done", (title, rc, on_done)))
+            self._sig_task_done.emit(title, rc, on_done)
 
         threading.Thread(target=worker, daemon=True).start()
+
+    def _on_task_finished(self, title: str, rc: int, on_done):
+        self._task_running = False
+        self.progress.stop()
+        self.cancel_btn.setEnabled(False)
+        if rc == 0:
+            self.task_badge.update_badge("COMPLETE", "green")
+            self.task_lbl.setText(f"{title} — Finished")
+            self.task_lbl.setStyleSheet(f"color: {Palette.GREEN}; font-size: 9.5pt; background: transparent;")
+            self._write_log_line(f"=== Completed: {title} ===")
+        else:
+            self.task_badge.update_badge("FAILED", "red")
+            self.task_lbl.setText(f"{title} — Exited ({rc})")
+            self.task_lbl.setStyleSheet(f"color: {Palette.RED}; font-size: 9.5pt; background: transparent;")
+            self._write_log_line(f"=== Exited with code {rc}: {title} ===")
+        if on_done:
+            on_done(rc)
 
     def _cancel_task(self):
         if self.backend.cancel_active_task():
             self.append_log("[Warning] Task cancellation requested by user.")
 
-    def _toggle_logs(self):
-        self._log_visible = not self._log_visible
-        if self._log_visible:
-            self.log_wrap.pack(fill="x")
-        else:
-            self.log_wrap.pack_forget()
-
-    def _poll_ui_queue(self):
-        while not self._ui_queue.empty():
-            kind, payload = self._ui_queue.get_nowait()
-            if kind == "log":
-                self._write_log_line(payload)
-            elif kind == "done":
-                title, rc, on_done = payload
-                self._task_running = False
-                self.progress.stop()
-                self.progress.pack_forget()
-                self.cancel_btn.configure(state="disabled")
-                if rc == 0:
-                    self.task_badge.update_badge("COMPLETE", "green")
-                    self.task_lbl.configure(text=f"{title} — Finished", fg=Dracula.GREEN)
-                    self._write_log_line(f"=== Completed: {title} ===")
-                else:
-                    self.task_badge.update_badge("FAILED", "red")
-                    self.task_lbl.configure(text=f"{title} — Exited ({rc})", fg=Dracula.RED)
-                    self._write_log_line(f"=== Exited with code {rc}: {title} ===")
-                if on_done:
-                    on_done(rc)
-        if self.root.winfo_exists():
-            self.root.after(45, self._poll_ui_queue)
-
-    def _on_close(self):
+    def closeEvent(self, event):
         if self._task_running:
-            if not messagebox.askyesno("Exit Application", "A background task is running. Cancel it and exit?"):
+            res = QMessageBox.question(self, "Exit Application", "A background task is running. Cancel it and exit?")
+            if res != QMessageBox.StandardButton.Yes:
+                event.ignore()
                 return
             self.backend.cancel_active_task()
-        self.root.destroy()
+        event.accept()
 
 
 def main():
-    enable_windows_dpi_awareness()
-    root = tk.Tk()
-    HandwritingAutomatorApp(root)
-    root.mainloop()
+    QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
+    app = QApplication(sys.argv)
+    apply_app_theme(app)
+    win = HandwritingAutomatorWindow()
+    win.show()
+    sys.exit(app.exec())
 
 
 if __name__ == "__main__":

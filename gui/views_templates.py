@@ -1,117 +1,131 @@
 """
-Step 2 View: Blank Notebook Templates (Optional)
-- Upload blank Left / Right notebook page photos and optional pre-written Cover Page
-- Or generate clean digital ruled paper templates in one click if user has no paper photos
+Step 2 View: Blank Notebook Templates (Optional, PySide6 Rounded Modern UI)
+- Upload optional blank Left / Right / Cover photos
+- Or generate crisp cream digital ruled paper templates in one click
 """
 
-import tkinter as tk
 from pathlib import Path
-from tkinter import filedialog, messagebox
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (
+    QFileDialog,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QListWidget,
+    QListWidgetItem,
+    QMessageBox,
+    QVBoxLayout,
+)
 
 from gui.backend import AppBackend, EnvStatus
-from gui.theme import Dracula, FONTS
+from gui.theme import Palette
 from gui.widgets import (
-    DraculaButton,
-    DraculaCard,
-    ImagePreviewPane,
-    ScrollableFrame,
+    AnimatedButton,
+    CardFrame,
+    ImagePreviewCard,
+    SmoothScrollPage,
     open_path_in_os,
 )
 
 
-class BlankTemplatesView(ScrollableFrame):
-    """Manage optional blank notebook templates and custom cover page photos."""
+class BlankTemplatesView(SmoothScrollPage):
+    """Manage optional blank notebook templates and pre-written Cover pages."""
 
-    def __init__(self, master, backend: AppBackend, app_ctrl):
-        super().__init__(master, bg=Dracula.BACKGROUND)
+    def __init__(self, backend: AppBackend, app_ctrl, parent=None):
+        super().__init__(parent)
         self.backend = backend
         self.app = app_ctrl
         self._tpl_paths: list[Path] = []
         self._build_ui()
 
     def _build_ui(self):
-        wrap = tk.Frame(self.inner, bg=Dracula.BACKGROUND, padx=24, pady=20)
-        wrap.pack(fill="both", expand=True)
+        lay = self.page_layout
 
-        hdr = tk.Frame(wrap, bg=Dracula.BACKGROUND)
-        hdr.pack(fill="x", pady=(0, 12))
-        tk.Label(hdr, text="Step 2: Blank Notebook Templates (Optional)", fg=Dracula.FOREGROUND, bg=Dracula.BACKGROUND, font=FONTS["h1"]).pack(side="left")
-        DraculaButton(hdr, text="Next: Render Assignment ->", variant="success", command=lambda: self.app.show_view("render")).pack(side="right")
+        hdr = QHBoxLayout()
+        t = QLabel("Step 2: Blank Notebook Templates (Optional)")
+        t.setObjectName("PageTitle")
+        hdr.addWidget(t)
+        hdr.addStretch(1)
+        nxt = AnimatedButton("Next: Render Assignment ->", "success")
+        nxt.clicked.connect(lambda: self.app.show_view("render"))
+        hdr.addWidget(nxt)
+        lay.addLayout(hdr)
 
-        tip = tk.Frame(
-            wrap,
-            bg=Dracula.SIDEBAR,
-            highlightbackground=Dracula.CYAN,
-            highlightthickness=1,
-            padx=16,
-            pady=12,
+        tip = QFrame()
+        tip.setObjectName("BannerCyan")
+        tl = QVBoxLayout(tip)
+        tl.setContentsMargins(18, 14, 18, 14)
+        tl.setSpacing(6)
+        tt = QLabel("ADD YOUR BLANK NOTEBOOK PHOTOS (IF YOU WANT)")
+        tt.setStyleSheet(f"color: {Palette.CYAN}; font-weight: 700; font-size: 10pt; background: transparent;")
+        tl.addWidget(tt)
+        tb = QLabel(
+            "• Take flat, well-lit overhead photos of blank pages from your own lined or spiral notebook.\n"
+            "• Use '+ Add Left Page' (spiral rings on the right) and '+ Add Right Page' (spiral rings on the left) so margins clear rings.\n"
+            "• Optional Cover Page: Photograph a page with your physically written Title / Name / Roll No on lines 1-3.\n"
+            "• No notebook photos handy? Click 'Generate Digital Ruled Paper' to create realistic ruled templates automatically."
         )
-        tip.pack(fill="x", pady=(0, 16))
-        tk.Label(tip, text="ADD YOUR BLANK NOTEBOOK PHOTOS (IF YOU WANT)", fg=Dracula.CYAN, bg=Dracula.SIDEBAR, font=FONTS["h3"]).pack(anchor="w")
-        tk.Label(
-            tip,
-            text=(
-                "• Take flat, well-lit overhead photos of blank pages from your own lined or spiral notebook.\n"
-                "• Use 'Add Left Page' (spiral rings on the right) and 'Add Right Page' (spiral rings on the left) so margins avoid spiral holes.\n"
-                "• Optional Cover Page: Photograph a page where you physically wrote your Title / Name / Roll No on lines 1-3 so AI writes beneath it.\n"
-                "• Don't have paper photos yet? Click 'Generate Digital Ruled Paper (Left + Right)' to create realistic cream notebook pages automatically."
-            ),
-            fg=Dracula.FOREGROUND,
-            bg=Dracula.SIDEBAR,
-            font=FONTS["body"],
-            justify="left",
-            wraplength=900,
-        ).pack(fill="x", pady=(4, 0))
+        tb.setWordWrap(True)
+        tb.setStyleSheet(f"color: {Palette.FOREGROUND}; line-height: 145%; background: transparent;")
+        tl.addWidget(tb)
+        lay.addWidget(tip)
 
-        split = tk.Frame(wrap, bg=Dracula.BACKGROUND)
-        split.pack(fill="both", expand=True)
-        split.columnconfigure(0, weight=4)
-        split.columnconfigure(1, weight=5)
+        split = QHBoxLayout()
+        split.setSpacing(14)
 
-        self.card = DraculaCard(
-            split,
-            title="Templates in data/blank_templates/",
-            subtitle="Select any file below to preview it on the right and check how it will be paginated.",
-            accent=Dracula.PURPLE,
+        self.card = CardFrame(
+            "Templates in data/blank_templates/",
+            "Select any template below to preview it cleanly on the right.",
+            accent=Palette.PURPLE,
             badge_text="0 TEMPLATES",
         )
-        self.card.grid(row=0, column=0, sticky="nsew", padx=(0, 12))
 
-        btns1 = tk.Frame(self.card, bg=Dracula.SURFACE)
-        btns1.pack(fill="x", pady=(0, 8))
-        DraculaButton(btns1, text="+ Add Left Page Photo", variant="cyan", command=lambda: self._add_template("left_")).pack(side="left", padx=(0, 8))
-        DraculaButton(btns1, text="+ Add Right Page Photo", variant="primary", command=lambda: self._add_template("right_")).pack(side="left")
+        r1 = QHBoxLayout()
+        r1.setSpacing(8)
+        b_l = AnimatedButton("+ Add Left Page Photo", "cyan")
+        b_l.clicked.connect(lambda: self._add_template("left_"))
+        b_r = AnimatedButton("+ Add Right Page Photo", "primary")
+        b_r.clicked.connect(lambda: self._add_template("right_"))
+        r1.addWidget(b_l)
+        r1.addWidget(b_r)
+        r1.addStretch(1)
+        self.card.body_layout.addLayout(r1)
 
-        btns2 = tk.Frame(self.card, bg=Dracula.SURFACE)
-        btns2.pack(fill="x", pady=(0, 10))
-        DraculaButton(btns2, text="+ Add Cover Page (Pre-Written P1)", variant="secondary", command=lambda: self._add_template("cover_page_")).pack(side="left", padx=(0, 8))
-        DraculaButton(btns2, text="Generate Digital Ruled Paper", variant="outline_purple", command=self._generate_digital).pack(side="left")
+        r2 = QHBoxLayout()
+        r2.setSpacing(8)
+        b_cov = AnimatedButton("+ Add Cover Page (Pre-Written P1)", "secondary")
+        b_cov.clicked.connect(lambda: self._add_template("cover_page_"))
+        b_gen = AnimatedButton("Generate Digital Ruled Paper", "outline_purple")
+        b_gen.clicked.connect(self._generate_digital)
+        r2.addWidget(b_cov)
+        r2.addWidget(b_gen)
+        r2.addStretch(1)
+        self.card.body_layout.addLayout(r2)
 
-        list_wrap = tk.Frame(self.card, bg=Dracula.SIDEBAR, highlightbackground=Dracula.BORDER, highlightthickness=1)
-        list_wrap.pack(fill="both", expand=True, pady=(0, 10))
-        self.listbox = tk.Listbox(
-            list_wrap,
-            height=11,
-            bg=Dracula.SIDEBAR,
-            fg=Dracula.FOREGROUND,
-            selectbackground=Dracula.CURRENT_LINE,
-            selectforeground=Dracula.CYAN,
-            font=FONTS["mono"],
-            relief="flat",
-            bd=6,
-            highlightthickness=0,
-        )
-        self.listbox.pack(fill="both", expand=True)
-        self.listbox.bind("<<ListboxSelect>>", self._on_select)
+        self.listbox = QListWidget()
+        self.listbox.setMinimumHeight(230)
+        self.listbox.currentRowChanged.connect(self._on_select)
+        self.card.body_layout.addWidget(self.listbox, 1)
 
-        btns3 = tk.Frame(self.card, bg=Dracula.SURFACE)
-        btns3.pack(fill="x")
-        DraculaButton(btns3, text="Inspect Ruled Lines", variant="outline_cyan", command=self._inspect_lines).pack(side="left", padx=(0, 8))
-        DraculaButton(btns3, text="Remove Selected", variant="danger", command=self._remove_selected).pack(side="left", padx=(0, 8))
-        DraculaButton(btns3, text="Open Folder", variant="secondary", command=lambda: open_path_in_os(self.backend.workspace / "data" / "blank_templates")).pack(side="left")
+        r3 = QHBoxLayout()
+        r3.setSpacing(8)
+        b_chk = AnimatedButton("Inspect Ruled Lines", "outline_cyan")
+        b_chk.clicked.connect(self._inspect_lines)
+        b_del = AnimatedButton("Remove Selected", "danger")
+        b_del.clicked.connect(self._remove_selected)
+        b_fld = AnimatedButton("Open Folder", "secondary")
+        b_fld.clicked.connect(lambda: open_path_in_os(self.backend.workspace / "data" / "blank_templates"))
+        r3.addWidget(b_chk)
+        r3.addWidget(b_del)
+        r3.addWidget(b_fld)
+        r3.addStretch(1)
+        self.card.body_layout.addLayout(r3)
 
-        self.preview = ImagePreviewPane(split, title="Template Photo Preview", height=420)
-        self.preview.grid(row=0, column=1, sticky="nsew")
+        split.addWidget(self.card, 5)
+        self.preview = ImagePreviewCard("Template Preview", min_height=420)
+        split.addWidget(self.preview, 5)
+        lay.addLayout(split, 1)
 
     def _classify(self, path: Path) -> str:
         low = path.name.lower()
@@ -124,38 +138,36 @@ class BlankTemplatesView(ScrollableFrame):
         return "GENERAL"
 
     def _add_template(self, prefix: str):
-        paths = filedialog.askopenfilenames(
-            title="Select Blank Notebook Photo(s)",
-            filetypes=[("Image Files", "*.jpg *.jpeg *.png *.bmp"), ("All Files", "*.*")],
+        paths, _ = QFileDialog.getOpenFileNames(
+            self,
+            "Select Blank Notebook Photo(s)",
+            str(self.backend.workspace),
+            "Images (*.jpg *.jpeg *.png *.bmp);;All Files (*.*)",
         )
         if paths:
-            imported = self.backend.import_files_to(list(paths), "data/blank_templates", prefix=prefix)
+            imported = self.backend.import_files_to(paths, "data/blank_templates", prefix=prefix)
             self.app.refresh_all_views()
             if imported:
-                self.preview.load_image(imported[0])
+                self.preview.load_image(imported[0], f"[{self._classify(imported[0])}] {imported[0].name}")
 
     def _generate_digital(self):
         created = self.backend.generate_clean_ruled_templates()
-        self.app.append_log(f"[Templates] Generated digital ruled templates: {[p.name for p in created]}")
+        self.app.append_log(f"[Templates] Generated digital ruled paper templates: {[p.name for p in created]}")
         self.app.refresh_all_views()
         if created:
-            self.preview.load_image(created[0])
+            self.preview.load_image(created[0], f"[LEFT] {created[0].name}")
 
-    def _on_select(self, _evt=None):
-        sel = self.listbox.curselection()
-        if not sel:
-            return
-        idx = sel[0]
-        if 0 <= idx < len(self._tpl_paths):
-            p = self._tpl_paths[idx]
+    def _on_select(self, row: int):
+        if 0 <= row < len(self._tpl_paths):
+            p = self._tpl_paths[row]
             self.preview.load_image(p, f"[{self._classify(p)}] {p.name}")
 
     def _inspect_lines(self):
-        sel = self.listbox.curselection()
-        if not sel or sel[0] >= len(self._tpl_paths):
-            messagebox.showinfo("Select Template", "Select a template from the list first.")
+        row = self.listbox.currentRow()
+        if not (0 <= row < len(self._tpl_paths)):
+            QMessageBox.information(self, "Select Template", "Select a template from the list first.")
             return
-        p = self._tpl_paths[sel[0]]
+        p = self._tpl_paths[row]
         side = "right" if "right" in p.name.lower() else "left"
         code = (
             "import importlib.util; from pathlib import Path\n"
@@ -167,20 +179,20 @@ class BlankTemplatesView(ScrollableFrame):
         self.app.run_background_task(f"Inspect {p.name}", lambda log: self.backend.run_python_code(code, log), None)
 
     def _remove_selected(self):
-        sel = self.listbox.curselection()
-        if not sel or sel[0] >= len(self._tpl_paths):
+        row = self.listbox.currentRow()
+        if not (0 <= row < len(self._tpl_paths)):
             return
-        target = self._tpl_paths[sel[0]]
-        if messagebox.askyesno("Remove Template", f"Delete {target.name} from data/blank_templates/?"):
+        target = self._tpl_paths[row]
+        if QMessageBox.question(self, "Remove Template", f"Delete {target.name} from data/blank_templates/?") == QMessageBox.StandardButton.Yes:
             target.unlink(missing_ok=True)
             self.app.refresh_all_views()
 
     def refresh_status(self, env: EnvStatus):
         self._tpl_paths = self.backend.list_template_files()
-        self.listbox.delete(0, "end")
+        self.listbox.clear()
         for p in self._tpl_paths:
             role = self._classify(p)
-            self.listbox.insert("end", f"  [{role:<8}]  {p.name}")
+            self.listbox.addItem(QListWidgetItem(f"[{role:<8}]  {p.name}"))
         if self.card.badge:
             self.card.badge.update_badge(
                 f"{len(self._tpl_paths)} READY" if self._tpl_paths else "OPTIONAL / NONE",
@@ -189,6 +201,4 @@ class BlankTemplatesView(ScrollableFrame):
         if self._tpl_paths and self.preview._current_path is None:
             self.preview.load_image(self._tpl_paths[0], f"[{self._classify(self._tpl_paths[0])}] {self._tpl_paths[0].name}")
         elif not self._tpl_paths:
-            self.preview.set_empty_message(
-                "No blank templates added yet.\n\nUpload your own blank notebook photos OR click 'Generate Digital Ruled Paper'."
-            )
+            self.preview.set_empty_message("No blank templates added yet.\nUpload notebook photos or generate digital ruled paper.")

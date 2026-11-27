@@ -1,1 +1,1 @@
-"""Dracula-themed GUI package for Handwriting Automator."""
+"""Desktop GUI package for Handwriting Automator."""
