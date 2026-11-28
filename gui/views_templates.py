@@ -1,15 +1,11 @@
 """
-Step 2 View: Blank Notebook Templates & Multi-Page Sequencing (PySide6 Rounded Modern UI)
-- Upload MULTIPLE blank Left / Right / Cover photos cleanly without overwriting
-- Choose output sequence: Loop Right->Left->Right->Left, Left->Right, or Custom Page Order
-- Or generate crisp cream digital ruled paper templates in one click
+Step 2 View: Blank Notebook Templates & Multi-Page Sequencing
+- Clean header, hairline cards, SegmentedPills sequence selector & non-overwriting uploads
 """
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QButtonGroup,
     QFileDialog,
     QFrame,
     QHBoxLayout,
@@ -17,16 +13,15 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMessageBox,
-    QRadioButton,
     QVBoxLayout,
 )
 
 from gui.backend import AppBackend, EnvStatus
-from gui.theme import Palette
 from gui.widgets import (
     AnimatedButton,
     CardFrame,
     ImagePreviewCard,
+    SegmentedPills,
     SmoothScrollPage,
     open_path_in_os,
 )
@@ -47,33 +42,26 @@ class BlankTemplatesView(SmoothScrollPage):
     def _build_ui(self):
         lay = self.page_layout
 
+        # Clean Reference Header
         hdr = QHBoxLayout()
-        t = QLabel("Step 2: Blank Notebook Templates & Page Order")
+        h_left = QVBoxLayout()
+        h_left.setSpacing(2)
+        t = QLabel("Blank Templates & Page Order")
         t.setObjectName("PageTitle")
-        hdr.addWidget(t)
-        hdr.addStretch(1)
-        nxt = AnimatedButton("Next: Render Assignment ->", "success")
+        sub = QLabel("Add multiple Left & Right blank notebook photos (never overwritten) and pick how pages cycle in the final PDF.")
+        sub.setObjectName("MutedText")
+        sub.setWordWrap(True)
+        h_left.addWidget(t)
+        h_left.addWidget(sub)
+        hdr.addLayout(h_left, 1)
+
+        b_gen = AnimatedButton("Generate Digital Paper", "secondary")
+        b_gen.clicked.connect(self._generate_digital)
+        hdr.addWidget(b_gen)
+        nxt = AnimatedButton("Next: Render Studio ->", "primary")
         nxt.clicked.connect(lambda: self.app.show_view("render"))
         hdr.addWidget(nxt)
         lay.addLayout(hdr)
-
-        tip = QFrame()
-        tip.setObjectName("BannerCyan")
-        tl = QVBoxLayout(tip)
-        tl.setContentsMargins(18, 14, 18, 14)
-        tl.setSpacing(6)
-        tt = QLabel("MULTIPLE BLANK NOTEBOOK PAGES & OUTPUT ORDER")
-        tt.setStyleSheet(f"color: {Palette.CYAN}; font-weight: 700; font-size: 10pt; background: transparent;")
-        tl.addWidget(tt)
-        tb = QLabel(
-            "• Add as many different blank Left Page and Right Page photos as you want—new uploads are kept safely without overwriting.\n"
-            "• By default, multi-page PDFs cycle automatically Right -> Left -> Right -> Left across all added Left/Right sheets.\n"
-            "• Want an exact custom sequence (e.g. Cover -> Right #1 -> Left #2 -> Right #2)? Switch Page Sequence to Custom Order below."
-        )
-        tb.setWordWrap(True)
-        tb.setStyleSheet(f"color: {Palette.FOREGROUND}; line-height: 145%; background: transparent;")
-        tl.addWidget(tb)
-        lay.addWidget(tip)
 
         split = QHBoxLayout()
         split.setSpacing(14)
@@ -82,46 +70,37 @@ class BlankTemplatesView(SmoothScrollPage):
         left_col.setSpacing(12)
 
         self.card = CardFrame(
-            "1. Templates in data/blank_templates/",
-            "Select any template to preview it on the right or add it to a custom order.",
-            accent=Palette.PURPLE,
+            "Templates in data/blank_templates/",
+            "Select any template to preview it on the right or append it to a custom page order.",
             badge_text="0 TEMPLATES",
         )
 
         r1 = QHBoxLayout()
         r1.setSpacing(8)
-        b_l = AnimatedButton("+ Add Left Page Photo(s)", "cyan")
+        b_l = AnimatedButton("+ Add Left Photo(s)", "primary")
         b_l.clicked.connect(lambda: self._add_template("left_"))
-        b_r = AnimatedButton("+ Add Right Page Photo(s)", "primary")
+        b_r = AnimatedButton("+ Add Right Photo(s)", "primary")
         b_r.clicked.connect(lambda: self._add_template("right_"))
+        b_cov = AnimatedButton("+ Add Cover (P1)", "secondary")
+        b_cov.clicked.connect(lambda: self._add_template("cover_page_"))
         r1.addWidget(b_l)
         r1.addWidget(b_r)
+        r1.addWidget(b_cov)
         r1.addStretch(1)
         self.card.body_layout.addLayout(r1)
 
-        r2 = QHBoxLayout()
-        r2.setSpacing(8)
-        b_cov = AnimatedButton("+ Add Cover Page (Pre-Written P1)", "secondary")
-        b_cov.clicked.connect(lambda: self._add_template("cover_page_"))
-        b_gen = AnimatedButton("Generate Digital Ruled Paper", "outline_purple")
-        b_gen.clicked.connect(self._generate_digital)
-        r2.addWidget(b_cov)
-        r2.addWidget(b_gen)
-        r2.addStretch(1)
-        self.card.body_layout.addLayout(r2)
-
         self.listbox = QListWidget()
-        self.listbox.setMinimumHeight(175)
+        self.listbox.setMinimumHeight(185)
         self.listbox.currentRowChanged.connect(self._on_select)
         self.card.body_layout.addWidget(self.listbox, 1)
 
         r3 = QHBoxLayout()
         r3.setSpacing(8)
-        b_chk = AnimatedButton("Inspect Ruled Lines", "outline_cyan", compact=True)
+        b_chk = AnimatedButton("Inspect Lines", "secondary", compact=True)
         b_chk.clicked.connect(self._inspect_lines)
         b_del = AnimatedButton("Remove Selected", "danger", compact=True)
         b_del.clicked.connect(self._remove_selected)
-        b_fld = AnimatedButton("Open Folder", "secondary", compact=True)
+        b_fld = AnimatedButton("Open Folder", "ghost", compact=True)
         b_fld.clicked.connect(lambda: open_path_in_os(self.backend.workspace / "data" / "blank_templates"))
         r3.addWidget(b_chk)
         r3.addWidget(b_del)
@@ -130,22 +109,18 @@ class BlankTemplatesView(SmoothScrollPage):
         self.card.body_layout.addLayout(r3)
         left_col.addWidget(self.card)
 
-        # Page Appearance / Output Sequence Card
+        # Page Sequence Card with SegmentedPills
         self.seq_card = CardFrame(
-            "2. Multi-Page Output Appearance Order",
+            "Multi-Page Output Sequence",
             "Choose how Left and Right templates alternate across generated pages.",
-            accent=Palette.CYAN,
             badge_text="R -> L LOOP",
         )
-        self.seq_group = QButtonGroup(self)
-        self.rb_rl = QRadioButton("Loop Right -> Left -> Right -> Left (Notebook Spread Default)")
-        self.rb_lr = QRadioButton("Loop Left -> Right -> Left -> Right")
-        self.rb_custom = QRadioButton("Custom Page Order (Repeat Sequence Below)")
-        for rb, mode in ((self.rb_rl, "auto_rl"), (self.rb_lr, "auto_lr"), (self.rb_custom, "custom")):
-            self.seq_group.addButton(rb)
-            rb.setChecked(self._seq_mode == mode)
-            rb.toggled.connect(lambda on, m=mode: on and self._set_seq_mode(m))
-            self.seq_card.body_layout.addWidget(rb)
+        self.seq_pills = SegmentedPills(
+            [("auto_rl", "Right -> Left Loop"), ("auto_lr", "Left -> Right Loop"), ("custom", "Custom Order")],
+            initial=self._seq_mode,
+        )
+        self.seq_pills.selectionChanged.connect(self._set_seq_mode)
+        self.seq_card.body_layout.addWidget(self.seq_pills)
 
         self.custom_panel = QFrame()
         self.custom_panel.setObjectName("SubPanel")
@@ -154,12 +129,12 @@ class BlankTemplatesView(SmoothScrollPage):
         cp_l.setSpacing(6)
 
         self.order_list = QListWidget()
-        self.order_list.setFixedHeight(105)
+        self.order_list.setFixedHeight(110)
         cp_l.addWidget(self.order_list)
 
         ord_btns = QHBoxLayout()
         ord_btns.setSpacing(6)
-        b_add_seq = AnimatedButton("+ Add Selected Template", "cyan", compact=True)
+        b_add_seq = AnimatedButton("+ Add Selected", "primary", compact=True)
         b_add_seq.clicked.connect(self._append_to_order)
         b_up = AnimatedButton("Up", "secondary", compact=True)
         b_up.clicked.connect(lambda: self._move_order(-1))
@@ -209,11 +184,10 @@ class BlankTemplatesView(SmoothScrollPage):
     def _append_to_order(self):
         row = self.listbox.currentRow()
         if not (0 <= row < len(self._tpl_paths)):
-            QMessageBox.information(self, "Select Template", "Select a template in list 1 above first.")
+            QMessageBox.information(self, "Select Template", "Select a template in the list above first.")
             return
         self._custom_order.append(self._tpl_paths[row].name)
-        if self._seq_mode != "custom":
-            self.rb_custom.setChecked(True)
+        self.seq_pills.set_value("custom")
         self._save_custom_order()
 
     def _move_order(self, delta: int):

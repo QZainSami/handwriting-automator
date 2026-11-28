@@ -1,15 +1,13 @@
 """
-Step 4 View: Graphs, Tables, Trees & Arrays Studio (PySide6 Rounded Modern UI)
-- Interactive custom Graph, Table, Binary Tree & 1D Array synthesis
-- Pen ink color swatches & custom color selection
-- Optional AI API image-to-diagram converter (whiteboard/screenshot -> [GRAPH] / [TABLE])
-- Optional blank template compositing & 2-Page Visual Copy Guide PDF generator
+Step 4 View: Graphs, Tables, Trees & Arrays Studio
+- SegmentedPills type selector, Pen Color picker, Photo->Tag AI API helper, Template composite preview
+- Dynamically adapts across Dark, Dracula, and Light themes
 """
 
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -21,19 +19,19 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QPlainTextEdit,
-    QRadioButton,
     QVBoxLayout,
 )
 
 from gui.api_helper import DEFAULT_MODELS, image_to_diagram_spec
 from gui.backend import AppBackend, EnvStatus
-from gui.theme import MONO_FONT, Palette
+from gui.theme import MONO_FONT
 from gui.widgets import (
     AnimatedButton,
     AnimatedToggle,
     CardFrame,
     ImagePreviewCard,
     PenColorPicker,
+    SegmentedPills,
     SmoothScrollPage,
     open_path_in_os,
 )
@@ -56,19 +54,26 @@ class DsaDiagramStudioView(SmoothScrollPage):
         self.backend = backend
         self.app = app_ctrl
         self._kind = "tree"
-        self._kind_radios: dict[str, QRadioButton] = {}
         self._sig_img_parsed.connect(self._on_img_parsed)
         self._build_ui()
 
     def _build_ui(self):
         lay = self.page_layout
 
+        # Clean Reference Header
         hdr = QHBoxLayout()
-        t = QLabel("Step 4: Graphs & Tables Studio")
+        h_left = QVBoxLayout()
+        h_left.setSpacing(2)
+        t = QLabel("Graphs & Tables Studio")
         t.setObjectName("PageTitle")
-        hdr.addWidget(t)
-        hdr.addStretch(1)
-        b_spec = AnimatedButton("2-Page Visual Copy Guide PDF", "outline_purple")
+        sub = QLabel("Render weighted Graphs, Tables, Binary Trees & 1D Arrays using your handwriting glyphs and ink colors.")
+        sub.setObjectName("MutedText")
+        sub.setWordWrap(True)
+        h_left.addWidget(t)
+        h_left.addWidget(sub)
+        hdr.addLayout(h_left, 1)
+
+        b_spec = AnimatedButton("Visual Copy Guide PDF", "secondary")
         b_spec.clicked.connect(self._gen_specimen_pdf)
         hdr.addWidget(b_spec)
         lay.addLayout(hdr)
@@ -77,37 +82,29 @@ class DsaDiagramStudioView(SmoothScrollPage):
         split.setSpacing(14)
 
         card = CardFrame(
-            "Custom Hand-Drawn Graph & Table Generator",
-            "Render Directed/Undirected Graphs, Tables, Trees & Arrays using your handwriting glyphs.",
-            accent=Palette.PINK,
+            "Hand-Drawn Diagram Generator",
+            "Choose a diagram type, edit the spec or parse from an image with AI, then preview or copy its inline tag.",
         )
 
-        krow = QHBoxLayout()
-        krow.setSpacing(12)
-        kl = QLabel("Diagram Type:")
-        kl.setStyleSheet(f"color: {Palette.CYAN}; font-weight: 700; background: transparent;")
-        krow.addWidget(kl)
-        for k, txt in [("tree", "Binary Tree"), ("graph", "Graph"), ("table", "Table"), ("array", "1D Array")]:
-            rb = QRadioButton(txt)
-            rb.setChecked(k == "tree")
-            rb.toggled.connect(lambda on, kind=k: on and self._switch_kind(kind))
-            krow.addWidget(rb)
-            self._kind_radios[k] = rb
-        krow.addStretch(1)
-        card.body_layout.addLayout(krow)
+        self.kind_pills = SegmentedPills(
+            [("tree", "Binary Tree"), ("graph", "Graph"), ("table", "Table"), ("array", "1D Array")],
+            initial="tree",
+        )
+        self.kind_pills.selectionChanged.connect(self._switch_kind)
+        card.body_layout.addWidget(self.kind_pills)
 
         pcol_lbl = QLabel("Pen Ink Color:")
-        pcol_lbl.setStyleSheet(f"color: {Palette.CYAN}; font-weight: 700; font-size: 9pt; background: transparent;")
+        pcol_lbl.setObjectName("AccentHeading")
         card.body_layout.addWidget(pcol_lbl)
         self.pen_picker = PenColorPicker(initial=self.backend.config.get("last_pen_color", "original"))
         card.body_layout.addWidget(self.pen_picker)
 
         sl_row = QHBoxLayout()
         sl = QLabel("Diagram Specification:")
-        sl.setStyleSheet("background: transparent;")
+        sl.setObjectName("MutedText")
         sl_row.addWidget(sl)
         sl_row.addStretch(1)
-        self.ai_img_btn = AnimatedButton("Photo -> Graph / Table (AI API)", "outline_purple", compact=True)
+        self.ai_img_btn = AnimatedButton("Photo -> Graph / Table (AI)", "secondary", compact=True)
         self.ai_img_btn.clicked.connect(self._parse_photo_with_ai)
         sl_row.addWidget(self.ai_img_btn)
         card.body_layout.addLayout(sl_row)
@@ -138,9 +135,9 @@ class DsaDiagramStudioView(SmoothScrollPage):
 
         b1 = QHBoxLayout()
         b1.setSpacing(8)
-        b_rend = AnimatedButton("Render Diagram Preview", "success")
+        b_rend = AnimatedButton("Render Diagram Preview", "primary")
         b_rend.clicked.connect(self._render_custom)
-        b_copy = AnimatedButton("Copy Inline [TAG] for Docs", "outline_cyan")
+        b_copy = AnimatedButton("Copy [TAG] for Docs", "secondary")
         b_copy.clicked.connect(self._copy_tag)
         b1.addWidget(b_rend)
         b1.addWidget(b_copy)
@@ -149,9 +146,9 @@ class DsaDiagramStudioView(SmoothScrollPage):
 
         b2 = QHBoxLayout()
         b2.setSpacing(8)
-        b_all = AnimatedButton("Generate All 4 Built-In Demo PNGs", "primary")
+        b_all = AnimatedButton("Generate All 4 Demos", "secondary")
         b_all.clicked.connect(self._render_all_demos)
-        b_dir = AnimatedButton("Open Demos Folder", "secondary")
+        b_dir = AnimatedButton("Open Demos Folder", "ghost")
         b_dir.clicked.connect(lambda: open_path_in_os(self.backend.workspace / "output_pages" / "dsa_demos"))
         b2.addWidget(b_all)
         b2.addWidget(b_dir)
@@ -210,21 +207,21 @@ class DsaDiagramStudioView(SmoothScrollPage):
         txt = payload.strip()
         up = txt.upper()
         if "[TABLE]" in up:
-            self._kind_radios["table"].setChecked(True)
+            self.kind_pills.set_value("table")
             inner = txt.replace("[TABLE]", "").replace("[/TABLE]", "").strip()
             self.spec_edit.setPlainText(inner)
         elif "[GRAPH:" in up:
-            self._kind_radios["graph"].setChecked(True)
+            self.kind_pills.set_value("graph")
             start = txt.find(":") + 1
             end = txt.rfind("]") if "]" in txt else len(txt)
             self.spec_edit.setPlainText(txt[start:end].strip())
         elif "[TREE:" in up:
-            self._kind_radios["tree"].setChecked(True)
+            self.kind_pills.set_value("tree")
             start = txt.find(":") + 1
             end = txt.rfind("]") if "]" in txt else len(txt)
             self.spec_edit.setPlainText(txt[start:end].strip())
         elif "[ARRAY:" in up:
-            self._kind_radios["array"].setChecked(True)
+            self.kind_pills.set_value("array")
             start = txt.find(":") + 1
             end = txt.rfind("]") if "]" in txt else len(txt)
             self.spec_edit.setPlainText(txt[start:end].strip())

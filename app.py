@@ -8,7 +8,7 @@ import threading
 from pathlib import Path
 
 from PySide6.QtCore import QEasingCurve, QPropertyAnimation, Qt, QTimer, QVariantAnimation, Signal
-from PySide6.QtGui import QColor, QIcon, QTextCharFormat, QTextCursor
+from PySide6.QtGui import QColor, QFont, QIcon, QPixmap, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
 )
 
 from gui.backend import AppBackend
-from gui.theme import MONO_FONT, Palette, apply_app_theme, apply_dark_titlebar
+from gui.theme import MONO_FONT, Palette, UI_FONT, apply_app_theme, apply_dark_titlebar
 from gui.views_collect import CollectHandwritingView
 from gui.views_diagrams import DsaDiagramStudioView
 from gui.views_render import RenderStudioView
@@ -31,17 +31,20 @@ from gui.views_templates import BlankTemplatesView
 from gui.widgets import (
     AnimatedButton,
     AnimatedStackedWidget,
+    KpiStatCard,
+    SegmentedPills,
     ShimmerProgressBar,
+    SideNavButton,
     SlidingNavRail,
     StatusBadge,
 )
 
 
-SIDEBAR_FULL_WIDTH = 268
+SIDEBAR_FULL_WIDTH = 236
 
 
 class HandwritingAutomatorWindow(QMainWindow):
-    """Fast-booting rounded studio shell with smooth retractable panels and animated transitions."""
+    """Modern desktop studio shell inspired by minimal dark SaaS workspaces, supporting Dark, Dracula & Light themes."""
 
     _sig_log = Signal(str)
     _sig_task_done = Signal(str, int, object)
@@ -55,14 +58,19 @@ class HandwritingAutomatorWindow(QMainWindow):
         self._sidebar_visible = True
         self._view_keys: list[str] = ["setup", "collect", "templates", "render", "diagrams", "settings"]
         self._view_titles = {
-            "setup": "Engine Setup Wizard",
-            "collect": "1. Handwriting & Calibration",
-            "templates": "2. Blank Paper Templates",
-            "render": "3. Render Handwritten Output",
-            "diagrams": "4. Graphs, Tables & Trees",
-            "settings": "Settings, APIs & Disk Usage",
+            "setup": "Dashboard & Engine Setup",
+            "collect": "Handwriting & Custom Variations",
+            "templates": "Blank Templates & Page Order",
+            "render": "Render Studio",
+            "diagrams": "Graphs & Tables Studio",
+            "settings": "Settings, Themes & Disk Usage",
         }
         self._views: dict[str, QWidget] = {}
+
+        # Ensure app palette matches saved theme immediately before building child widgets
+        qapp = QApplication.instance()
+        if qapp is not None:
+            apply_app_theme(qapp, self.backend.config.get("theme", "dark"), window=self)
 
         self._sig_log.connect(self._write_log_line)
         self._sig_task_done.connect(self._on_task_finished)
@@ -82,14 +90,13 @@ class HandwritingAutomatorWindow(QMainWindow):
         else:
             self.show_view("render", animate=False)
 
-        # Probe GPU / PyTorch CUDA & disk breakdown asynchronously right after initial paint
         QTimer.singleShot(40, lambda: self.backend.refresh_hardware_async(self.trigger_refresh_from_thread))
         QTimer.singleShot(120, lambda: self.backend.refresh_disk_async(self.trigger_refresh_from_thread))
 
     def _configure_window(self):
         self.setWindowTitle("Handwriting Automator")
-        self.resize(1320, 860)
-        self.setMinimumSize(1040, 680)
+        self.resize(1340, 860)
+        self.setMinimumSize(1020, 680)
 
         base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
         for icon_name in ("app_icon.ico", "app_icon.png"):
@@ -110,7 +117,7 @@ class HandwritingAutomatorWindow(QMainWindow):
         body.setContentsMargins(0, 0, 0, 0)
         body.setSpacing(0)
 
-        # Retractable Sidebar Container (Fixed-width inner panel prevents label jitter during slide animation)
+        # Clean Reference-Style Retractable Sidebar
         self.sidebar_clip = QFrame()
         self.sidebar_clip.setObjectName("SidePanel")
         self.sidebar_clip.setMinimumWidth(SIDEBAR_FULL_WIDTH)
@@ -123,91 +130,112 @@ class HandwritingAutomatorWindow(QMainWindow):
         sidebar_inner.setFixedWidth(SIDEBAR_FULL_WIDTH)
         sidebar_inner.setStyleSheet("background: transparent;")
         sb_l = QVBoxLayout(sidebar_inner)
-        sb_l.setContentsMargins(12, 16, 12, 12)
+        sb_l.setContentsMargins(8, 14, 8, 12)
         sb_l.setSpacing(10)
 
+        # Compact App Header Badge (Icon + Name + Subtitle)
         brand = QFrame()
         brand.setStyleSheet("background: transparent;")
-        bl = QVBoxLayout(brand)
-        bl.setContentsMargins(10, 4, 10, 6)
-        bl.setSpacing(1)
-        t1 = QLabel("HANDWRITING")
-        t1.setStyleSheet(f"color: {Palette.PURPLE}; font-size: 11.5pt; font-weight: 700; letter-spacing: 1px; background: transparent;")
-        t2 = QLabel("AUTOMATOR")
-        t2.setStyleSheet(f"color: {Palette.PINK}; font-size: 19pt; font-weight: 800; background: transparent;")
-        t3 = QLabel("Desktop Studio")
-        t3.setStyleSheet(f"color: {Palette.MUTED_TEXT}; font-family: '{MONO_FONT}', monospace; font-size: 8.5pt; background: transparent;")
-        bl.addWidget(t1)
-        bl.addWidget(t2)
-        bl.addWidget(t3)
+        bl = QHBoxLayout(brand)
+        bl.setContentsMargins(10, 4, 8, 6)
+        bl.setSpacing(10)
+
+        self.brand_icon = QLabel()
+        self.brand_icon.setFixedSize(34, 34)
+        self.brand_icon.setScaledContents(True)
+        base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+        png_ico = base / "assets" / "app_icon.png"
+        if png_ico.exists():
+            self.brand_icon.setPixmap(QPixmap(str(png_ico)))
+        else:
+            self.brand_icon.setText("H")
+            self.brand_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.brand_icon.setStyleSheet(f"background-color: {Palette.ACCENT}; color: #FFFFFF; border-radius: 9px; font-weight: 700;")
+        bl.addWidget(self.brand_icon)
+
+        b_txt = QVBoxLayout()
+        b_txt.setContentsMargins(0, 0, 0, 0)
+        b_txt.setSpacing(0)
+        t1 = QLabel("Handwriting")
+        t1.setFont(QFont(UI_FONT, 11, QFont.Weight.Bold))
+        t1.setStyleSheet("background: transparent;")
+        t2 = QLabel("Desktop studio")
+        t2.setObjectName("MutedText")
+        t2.setStyleSheet("font-size: 8.5pt; background: transparent;")
+        b_txt.addWidget(t1)
+        b_txt.addWidget(t2)
+        bl.addLayout(b_txt, 1)
         sb_l.addWidget(brand)
 
-        div = QFrame()
-        div.setFixedHeight(1)
-        div.setStyleSheet(f"background-color: {Palette.BORDER};")
-        sb_l.addWidget(div)
-
         nav_items = [
-            ("setup", "Engine Setup Wizard", "Option A / Option B", "zap"),
-            ("collect", "1. Handwriting & PDFs", "Calibration + Variations", "pen"),
-            ("templates", "2. Blank Templates", "Page Sequence & Paper", "layers"),
-            ("render", "3. Render Assignment", "Write Out PDF / Docx", "file"),
-            ("diagrams", "4. Graphs & Tables", "Trees, Graphs & Tables", "diagram"),
-            ("settings", "Settings & Disk", "Engines, AI API & Space", "settings"),
+            ("setup", "Engine Setup", "", "zap"),
+            ("collect", "Handwriting & PDFs", "", "pen"),
+            ("templates", "Blank Templates", "", "layers"),
+            ("render", "Render Studio", "", "file"),
+            ("diagrams", "Graphs & Tables", "", "diagram"),
+            ("settings", "Settings", "", "settings"),
         ]
         self.nav_rail = SlidingNavRail(nav_items, sidebar_inner)
         self.nav_rail.nav_selected.connect(self.show_view)
         sb_l.addWidget(self.nav_rail)
         sb_l.addStretch(1)
 
-        # Environment Status Box in Sidebar (dynamically hides unused Option A/B)
+        # Compact Bottom-Left Engine Status Pill (mirrors reference sidebar footer)
         env_box = QFrame()
         env_box.setObjectName("SubPanel")
-        env_box.setStyleSheet(
-            f"QFrame#SubPanel {{ background-color: {Palette.BACKGROUND}; border: 1px solid {Palette.BORDER}; border-radius: 12px; }}"
-        )
         el = QVBoxLayout(env_box)
         el.setContentsMargins(12, 10, 12, 10)
-        el.setSpacing(4)
-        eh = QLabel("ENVIRONMENT STATUS")
-        eh.setStyleSheet(f"color: {Palette.CYAN}; font-size: 8pt; font-weight: 700; background: transparent;")
-        el.addWidget(eh)
+        el.setSpacing(3)
+
+        eh_row = QHBoxLayout()
+        eh_row.setSpacing(7)
+        self.sb_engine_dot = QLabel("")
+        self.sb_engine_dot.setFixedSize(7, 7)
+        self.sb_engine_title = QLabel("Engine Ready")
+        self.sb_engine_title.setFont(QFont(UI_FONT, 9, QFont.Weight.DemiBold))
+        self.sb_engine_title.setStyleSheet("background: transparent;")
+        eh_row.addWidget(self.sb_engine_dot)
+        eh_row.addWidget(self.sb_engine_title, 1)
+        el.addLayout(eh_row)
+
         self.sb_opt_a = QLabel("Option A : ...")
         self.sb_opt_b = QLabel("Option B : ...")
         self.sb_glyphs = QLabel("Glyphs   : ...")
         self.sb_gpu = QLabel("Device   : ...")
         self.sb_gpu.setWordWrap(True)
         for lbl in (self.sb_opt_a, self.sb_opt_b, self.sb_glyphs, self.sb_gpu):
-            lbl.setStyleSheet(f"font-family: '{MONO_FONT}', monospace; font-size: 8.2pt; background: transparent;")
+            lbl.setObjectName("MutedText")
+            lbl.setStyleSheet(f"font-size: 8.2pt; background: transparent;")
             el.addWidget(lbl)
         sb_l.addWidget(env_box)
         clip_l.addWidget(sidebar_inner)
 
         self._sidebar_anim = QVariantAnimation(self)
-        self._sidebar_anim.setDuration(220)
+        self._sidebar_anim.setDuration(200)
         self._sidebar_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._sidebar_anim.valueChanged.connect(self._apply_sidebar_width)
 
         body.addWidget(self.sidebar_clip)
 
-        # Right column: persistent sleek TopBar (for sidebar toggle + location hint) + AnimatedStack
+        # Right column: Minimal TopBar + AnimatedStackedWidget
         right_col = QVBoxLayout()
         right_col.setContentsMargins(0, 0, 0, 0)
         right_col.setSpacing(0)
 
         topbar = QFrame()
         topbar.setObjectName("TopBar")
-        topbar.setFixedHeight(42)
+        topbar.setFixedHeight(44)
         tb_l = QHBoxLayout(topbar)
-        tb_l.setContentsMargins(12, 4, 16, 4)
+        tb_l.setContentsMargins(14, 4, 18, 4)
         tb_l.setSpacing(10)
 
         self.toggle_sidebar_btn = AnimatedButton("<< Hide Sidebar", "ghost", compact=True)
         self.toggle_sidebar_btn.clicked.connect(self._toggle_sidebar)
         tb_l.addWidget(self.toggle_sidebar_btn)
 
-        self.topbar_view_lbl = QLabel("Engine Setup Wizard")
-        self.topbar_view_lbl.setStyleSheet(f"color: {Palette.MUTED_TEXT}; font-size: 9.5pt; font-weight: 600; background: transparent;")
+        self.topbar_view_lbl = QLabel("Dashboard & Engine Setup")
+        self.topbar_view_lbl.setObjectName("MutedText")
+        self.topbar_view_lbl.setStyleSheet("font-size: 9.2pt; font-weight: 600; background: transparent;")
         tb_l.addWidget(self.topbar_view_lbl)
         tb_l.addStretch(1)
 
@@ -242,14 +270,15 @@ class HandwritingAutomatorWindow(QMainWindow):
         bar = QFrame()
         bar.setObjectName("DrawerBar")
         bar_l = QHBoxLayout(bar)
-        bar_l.setContentsMargins(14, 7, 14, 7)
+        bar_l.setContentsMargins(14, 6, 14, 6)
         bar_l.setSpacing(10)
 
         self.task_badge = StatusBadge("IDLE", "muted")
         bar_l.addWidget(self.task_badge)
 
         self.task_lbl = QLabel("Ready.")
-        self.task_lbl.setStyleSheet(f"color: {Palette.FOREGROUND}; font-size: 9.5pt; background: transparent;")
+        self.task_lbl.setObjectName("MutedText")
+        self.task_lbl.setStyleSheet("font-size: 9.2pt; background: transparent;")
         bar_l.addWidget(self.task_lbl)
 
         self.progress = ShimmerProgressBar(bar)
@@ -278,12 +307,31 @@ class HandwritingAutomatorWindow(QMainWindow):
         self.log_console.setMinimumHeight(0)
         self.log_console.setMaximumHeight(0)
         self._drawer_anim = QPropertyAnimation(self.log_console, b"maximumHeight", self)
-        self._drawer_anim.setDuration(220)
+        self._drawer_anim.setDuration(200)
         self._drawer_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
         dl.addWidget(self.log_console)
 
         root_lay.addWidget(drawer)
         self.setCentralWidget(root_w)
+
+    def set_theme(self, theme_name: str):
+        """Switch immediately between Dark Mode, Dracula, and Light Mode without restarting."""
+        self.backend.config["theme"] = theme_name
+        self.backend.save_config()
+
+        qapp = QApplication.instance()
+        if qapp is not None:
+            apply_app_theme(qapp, theme_name, window=self)
+
+        self.nav_rail.refresh_theme()
+        for badge in self.findChildren(StatusBadge):
+            badge.refresh_theme()
+        for pills in self.findChildren(SegmentedPills):
+            pills.refresh_theme()
+        for kpi in self.findChildren(KpiStatCard):
+            kpi.update()
+        self.refresh_all_views()
+        self.repaint()
 
     def _apply_sidebar_width(self, val):
         w = max(0, int(val))
@@ -327,47 +375,43 @@ class HandwritingAutomatorWindow(QMainWindow):
             if hasattr(view, "refresh_status"):
                 view.refresh_status(env)
 
-        # Hide inactive Option A / B from sidebar status unless installed or enabled
         self.sb_opt_a.setVisible(env.show_option_a)
         self.sb_opt_b.setVisible(env.show_option_b)
         self.sb_glyphs.setVisible(env.show_option_a)
 
-        self.sb_opt_a.setText(f"Option A : {'Ready' if env.option_a_ready else 'Not Installed'}")
-        self.sb_opt_a.setStyleSheet(
-            f"color: {Palette.GREEN if env.option_a_ready else Palette.YELLOW}; font-family: '{MONO_FONT}', monospace; font-size: 8.2pt; background: transparent;"
-        )
+        self.sb_opt_a.setText(f"Option A · {'Ready' if env.option_a_ready else 'Not installed'}")
         self.sb_opt_b.setText(
-            f"Option B : {'Ready' if env.option_b_ready else ('Pkgs Only' if env.option_b_packages_ready else 'Not Installed')}"
+            f"Option B · {'Ready' if env.option_b_ready else ('Pkgs only' if env.option_b_packages_ready else 'Not installed')}"
         )
-        self.sb_opt_b.setStyleSheet(
-            f"color: {Palette.GREEN if env.option_b_ready else (Palette.ORANGE if env.option_b_packages_ready else Palette.YELLOW)}; font-family: '{MONO_FONT}', monospace; font-size: 8.2pt; background: transparent;"
-        )
-        self.sb_glyphs.setText(f"Glyphs   : {env.total_glyphs} ({env.custom_word_count} words)")
-        self.sb_glyphs.setStyleSheet(
-            f"color: {Palette.GREEN if env.total_glyphs >= 50 else Palette.YELLOW}; font-family: '{MONO_FONT}', monospace; font-size: 8.2pt; background: transparent;"
-        )
-        self.sb_gpu.setText(f"Device   : {env.gpu_name}")
-        self.sb_gpu.setStyleSheet(
-            f"color: {Palette.CYAN if env.has_nvidia_gpu else Palette.MUTED_TEXT}; font-family: '{MONO_FONT}', monospace; font-size: 8.2pt; background: transparent;"
-        )
+        self.sb_glyphs.setText(f"{env.total_glyphs} glyphs · {env.custom_word_count} custom words")
+        self.sb_gpu.setText(f"{env.gpu_name}")
 
-        # Topbar active option badge
+        # Engine status header & dot
         if env.show_option_a and env.show_option_b:
-            both_ready = env.option_a_ready and env.option_b_ready
-            self.topbar_opt_pill.update_badge("Option A + B Active" if both_ready else "Option A + B Selected", "purple" if both_ready else "yellow")
+            ok = env.option_a_ready and env.option_b_ready
+            self.sb_engine_title.setText("Dual Engine Suite")
+            self.sb_engine_dot.setStyleSheet(f"background-color: {Palette.GREEN if ok else Palette.YELLOW}; border-radius: 3px;")
+            self.topbar_opt_pill.update_badge("Option A + B Active" if ok else "Option A + B Selected", "purple" if ok else "yellow")
         elif env.show_option_b:
+            self.sb_engine_title.setText("DiffusionPen Engine")
+            self.sb_engine_dot.setStyleSheet(f"background-color: {Palette.GREEN if env.option_b_ready else Palette.ORANGE}; border-radius: 3px;")
             self.topbar_opt_pill.update_badge("Option B Active" if env.option_b_ready else "Option B Selected", "orange" if env.option_b_ready else "yellow")
-        elif env.option_a_ready:
-            self.topbar_opt_pill.update_badge("Option A Active", "cyan")
         else:
-            self.topbar_opt_pill.update_badge("Option A Selected", "yellow")
+            self.sb_engine_title.setText("Personal Glyph Engine")
+            self.sb_engine_dot.setStyleSheet(f"background-color: {Palette.GREEN if env.option_a_ready else Palette.YELLOW}; border-radius: 3px;")
+            self.topbar_opt_pill.update_badge("Option A Active" if env.option_a_ready else "Option A Selected", "cyan" if env.option_a_ready else "yellow")
+
+        # Count pills in sidebar (just like reference image)
+        self.nav_rail.set_count("collect", str(env.total_glyphs) if env.total_glyphs > 0 else "")
+        self.nav_rail.set_count("templates", str(env.templates_count) if env.templates_count > 0 else "")
+        self.nav_rail.set_count("render", str(env.input_docs_count) if env.input_docs_count > 0 else "")
 
         self.nav_rail.set_dot("setup", Palette.GREEN if (env.option_a_ready or env.option_b_ready) else Palette.YELLOW)
         self.nav_rail.set_dot("collect", Palette.GREEN if (env.total_glyphs >= 50 or env.processed_words_count > 0) else Palette.ORANGE)
         self.nav_rail.set_dot("templates", Palette.GREEN if env.templates_count > 0 else Palette.CYAN)
-        self.nav_rail.set_dot("render", Palette.GREEN if env.output_pdfs_count > 0 else (Palette.PURPLE if env.input_docs_count > 0 else Palette.COMMENT))
-        self.nav_rail.set_dot("diagrams", Palette.PINK)
-        self.nav_rail.set_dot("settings", Palette.CYAN)
+        self.nav_rail.set_dot("render", Palette.GREEN if env.output_pdfs_count > 0 else Palette.COMMENT)
+        self.nav_rail.set_dot("diagrams", Palette.ACCENT)
+        self.nav_rail.set_dot("settings", Palette.MUTED_TEXT)
 
     def append_log(self, line: str):
         self._sig_log.emit(line)
@@ -376,7 +420,7 @@ class HandwritingAutomatorWindow(QMainWindow):
         low = line.lower()
         color = Palette.FOREGROUND
         if line.startswith("$ "):
-            color = Palette.PURPLE
+            color = Palette.ACCENT
         elif any(t in low for t in ("[error]", "traceback", "failed", "exception")):
             color = Palette.RED
         elif any(t in low for t in ("[warning]", "warning:")):
@@ -415,7 +459,6 @@ class HandwritingAutomatorWindow(QMainWindow):
         self._task_running = True
         self.task_badge.update_badge("RUNNING", "purple")
         self.task_lbl.setText(title)
-        self.task_lbl.setStyleSheet(f"color: {Palette.CYAN}; font-size: 9.5pt; background: transparent;")
         self.cancel_btn.setEnabled(True)
         self.progress.start()
         self._set_logs_open(True)
@@ -439,12 +482,10 @@ class HandwritingAutomatorWindow(QMainWindow):
         if rc == 0:
             self.task_badge.update_badge("COMPLETE", "green")
             self.task_lbl.setText(f"{title} — Finished")
-            self.task_lbl.setStyleSheet(f"color: {Palette.GREEN}; font-size: 9.5pt; background: transparent;")
             self._write_log_line(f"=== Completed: {title} ===")
         else:
             self.task_badge.update_badge("FAILED", "red")
             self.task_lbl.setText(f"{title} — Exited ({rc})")
-            self.task_lbl.setStyleSheet(f"color: {Palette.RED}; font-size: 9.5pt; background: transparent;")
             self._write_log_line(f"=== Exited with code {rc}: {title} ===")
         if on_done:
             on_done(rc)
@@ -466,7 +507,7 @@ class HandwritingAutomatorWindow(QMainWindow):
 def main():
     QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     app = QApplication(sys.argv)
-    apply_app_theme(app)
+    apply_app_theme(app, "dark")
     win = HandwritingAutomatorWindow()
     win.show()
     sys.exit(app.exec())

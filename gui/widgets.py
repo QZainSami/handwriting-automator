@@ -1,5 +1,6 @@
 """
 Modern rounded & animated PySide6 UI components for Handwriting Automator.
+Dynamically adapts to Dark Mode (default Midnight Slate), Dracula, and Light Mode at runtime.
 """
 
 import os
@@ -14,9 +15,7 @@ from PySide6.QtCore import (
     QEasingCurve,
     QPoint,
     QPropertyAnimation,
-    QRect,
     QRectF,
-    QSize,
     Qt,
     QTimer,
     QVariantAnimation,
@@ -70,23 +69,24 @@ def open_path_in_os(path: Path):
 
 
 _SVG_ICONS = {
-    "zap": '<path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z" stroke="{c}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
-    "pen": '<path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4 12.5-12.5z" stroke="{c}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
-    "layers": '<polygon points="12 2 2 7 12 12 22 7 12 2" stroke="{c}" stroke-width="2" stroke-linejoin="round" fill="none"/><polyline points="2 17 12 22 22 17" stroke="{c}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/><polyline points="2 12 12 17 22 12" stroke="{c}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
-    "file": '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" stroke="{c}" stroke-width="2" stroke-linejoin="round" fill="none"/><polyline points="14 2 14 8 20 8" stroke="{c}" stroke-width="2" stroke-linejoin="round" fill="none"/><line x1="16" y1="13" x2="8" y2="13" stroke="{c}" stroke-width="2" stroke-linecap="round"/><line x1="16" y1="17" x2="8" y2="17" stroke="{c}" stroke-width="2" stroke-linecap="round"/>',
-    "diagram": '<circle cx="12" cy="5" r="3" stroke="{c}" stroke-width="2" fill="none"/><circle cx="6" cy="19" r="3" stroke="{c}" stroke-width="2" fill="none"/><circle cx="18" cy="19" r="3" stroke="{c}" stroke-width="2" fill="none"/><line x1="10.5" y1="7.6" x2="7.5" y2="16.4" stroke="{c}" stroke-width="2"/><line x1="13.5" y1="7.6" x2="16.5" y2="16.4" stroke="{c}" stroke-width="2"/>',
-    "settings": '<circle cx="12" cy="12" r="3" stroke="{c}" stroke-width="2" fill="none"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" stroke="{c}" stroke-width="1.8" fill="none"/>',
-    "folder": '<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" stroke="{c}" stroke-width="2" stroke-linejoin="round" fill="none"/>',
-    "zoom": '<circle cx="11" cy="11" r="7" stroke="{c}" stroke-width="2" fill="none"/><line x1="21" y1="21" x2="16.65" y2="16.65" stroke="{c}" stroke-width="2" stroke-linecap="round"/><line x1="11" y1="8" x2="11" y2="14" stroke="{c}" stroke-width="2" stroke-linecap="round"/><line x1="8" y1="11" x2="14" y2="11" stroke="{c}" stroke-width="2" stroke-linecap="round"/>',
-    "menu": '<line x1="3" y1="6" x2="21" y2="6" stroke="{c}" stroke-width="2" stroke-linecap="round"/><line x1="3" y1="12" x2="21" y2="12" stroke="{c}" stroke-width="2" stroke-linecap="round"/><line x1="3" y1="18" x2="21" y2="18" stroke="{c}" stroke-width="2" stroke-linecap="round"/>',
-    "terminal": '<polyline points="4 17 10 11 4 5" stroke="{c}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/><line x1="12" y1="19" x2="20" y2="19" stroke="{c}" stroke-width="2" stroke-linecap="round"/>',
+    "zap": '<rect x="3" y="3" width="7" height="7" rx="1.5" stroke="{c}" stroke-width="1.8" fill="none"/><rect x="14" y="3" width="7" height="7" rx="1.5" stroke="{c}" stroke-width="1.8" fill="none"/><rect x="3" y="14" width="7" height="7" rx="1.5" stroke="{c}" stroke-width="1.8" fill="none"/><rect x="14" y="14" width="7" height="7" rx="1.5" stroke="{c}" stroke-width="1.8" fill="none"/>',
+    "pen": '<path d="M12 20h9" stroke="{c}" stroke-width="1.8" stroke-linecap="round"/><path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4 12.5-12.5z" stroke="{c}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
+    "layers": '<polygon points="12 2 2 7 12 12 22 7 12 2" stroke="{c}" stroke-width="1.8" stroke-linejoin="round" fill="none"/><polyline points="2 17 12 22 22 17" stroke="{c}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none"/><polyline points="2 12 12 17 22 12" stroke="{c}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
+    "file": '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" stroke="{c}" stroke-width="1.8" stroke-linejoin="round" fill="none"/><polyline points="14 2 14 8 20 8" stroke="{c}" stroke-width="1.8" stroke-linejoin="round" fill="none"/><line x1="16" y1="13" x2="8" y2="13" stroke="{c}" stroke-width="1.8" stroke-linecap="round"/><line x1="16" y1="17" x2="8" y2="17" stroke="{c}" stroke-width="1.8" stroke-linecap="round"/>',
+    "diagram": '<circle cx="12" cy="5" r="2.7" stroke="{c}" stroke-width="1.8" fill="none"/><circle cx="6" cy="19" r="2.7" stroke="{c}" stroke-width="1.8" fill="none"/><circle cx="18" cy="19" r="2.7" stroke="{c}" stroke-width="1.8" fill="none"/><line x1="10.5" y1="7.4" x2="7.5" y2="16.4" stroke="{c}" stroke-width="1.8"/><line x1="13.5" y1="7.4" x2="16.5" y2="16.4" stroke="{c}" stroke-width="1.8"/>',
+    "settings": '<circle cx="12" cy="12" r="3" stroke="{c}" stroke-width="1.8" fill="none"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" stroke="{c}" stroke-width="1.7" fill="none"/>',
+    "folder": '<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" stroke="{c}" stroke-width="1.8" stroke-linejoin="round" fill="none"/>',
+    "zoom": '<circle cx="11" cy="11" r="7" stroke="{c}" stroke-width="1.8" fill="none"/><line x1="21" y1="21" x2="16.65" y2="16.65" stroke="{c}" stroke-width="1.8" stroke-linecap="round"/><line x1="11" y1="8" x2="11" y2="14" stroke="{c}" stroke-width="1.8" stroke-linecap="round"/><line x1="8" y1="11" x2="14" y2="11" stroke="{c}" stroke-width="1.8" stroke-linecap="round"/>',
+    "menu": '<line x1="3" y1="6" x2="21" y2="6" stroke="{c}" stroke-width="1.8" stroke-linecap="round"/><line x1="3" y1="12" x2="21" y2="12" stroke="{c}" stroke-width="1.8" stroke-linecap="round"/><line x1="3" y1="18" x2="21" y2="18" stroke="{c}" stroke-width="1.8" stroke-linecap="round"/>',
+    "terminal": '<polyline points="4 17 10 11 4 5" stroke="{c}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none"/><line x1="12" y1="19" x2="20" y2="19" stroke="{c}" stroke-width="1.8" stroke-linecap="round"/>',
     "sparkles": '<path d="M12 3l1.8 4.2L18 9l-4.2 1.8L12 15l-1.8-4.2L6 9l4.2-1.8L12 3z" stroke="{c}" stroke-width="1.8" stroke-linejoin="round" fill="none"/><path d="M19 15l1 2.2L22 18l-2 0.8L19 21l-1-2.2L16 18l2-0.8L19 15z" stroke="{c}" stroke-width="1.5" stroke-linejoin="round" fill="none"/>',
 }
 
 
-def render_svg_pixmap(name: str, color: str = Palette.FOREGROUND, size: int = 18) -> QPixmap:
+def render_svg_pixmap(name: str, color: str = "", size: int = 16) -> QPixmap:
     """Render an anti-aliased inline SVG icon into a sharp QPixmap."""
-    inner = _SVG_ICONS.get(name, _SVG_ICONS["zap"]).format(c=color)
+    col = color or Palette.FOREGROUND
+    inner = _SVG_ICONS.get(name, _SVG_ICONS["zap"]).format(c=col)
     svg_xml = f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">{inner}</svg>'
     renderer = QSvgRenderer(QByteArray(svg_xml.encode("utf-8")))
     pm = QPixmap(size, size)
@@ -99,19 +99,7 @@ def render_svg_pixmap(name: str, color: str = Palette.FOREGROUND, size: int = 18
 
 
 class AnimatedButton(QPushButton):
-    """Smooth anti-aliased rounded button with GPU-smooth color hover & tactile press transitions."""
-
-    VARIANTS = {
-        "primary": ("#BD93F9", "#1D1F28", "#CAA8FF", "#BD93F9", "#E0CCFF"),
-        "success": ("#50FA7B", "#1D1F28", "#6DFF94", "#50FA7B", "#9EFFB8"),
-        "cyan": ("#8BE9FD", "#1D1F28", "#A6F0FF", "#8BE9FD", "#C5F5FF"),
-        "orange": ("#FFB86C", "#1D1F28", "#FFC98E", "#FFB86C", "#FFDDB3"),
-        "danger": ("#FF5555", "#F8F8F2", "#FF7373", "#FF5555", "#FF9A9A"),
-        "secondary": ("#44475A", "#F8F8F2", "#545870", "#6272A4", "#8BE9FD"),
-        "outline_cyan": ("#21222C", "#8BE9FD", "#2E3346", "#8BE9FD", "#A6F0FF"),
-        "outline_purple": ("#21222C", "#BD93F9", "#302D47", "#BD93F9", "#D7BBFF"),
-        "ghost": ("#2F3241", "#F8F8F2", "#3D4155", "#44475A", "#6272A4"),
-    }
+    """Smooth anti-aliased button pulling live colors from the active theme."""
 
     def __init__(self, text: str, variant: str = "primary", compact: bool = False, parent=None):
         super().__init__(text, parent)
@@ -119,20 +107,26 @@ class AnimatedButton(QPushButton):
         self._compact = compact
         self._hover_t = 0.0
         self._pressed = False
-        self._radius = 9 if compact else 11
+        self._radius = 8 if compact else 9
         self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self.setMinimumHeight(31 if compact else 37)
-        self.setFont(QFont(UI_FONT, 9 if compact else 10, QFont.Weight.DemiBold))
+        self.setMinimumHeight(30 if compact else 35)
+        self.setFont(QFont(UI_FONT, 9 if compact else 9.5, QFont.Weight.DemiBold))
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
-
-        pad_x = 24 if compact else 30
-        fm_w = self.fontMetrics().horizontalAdvance(text) + pad_x
-        self.setMinimumWidth(max(72 if compact else 96, fm_w))
+        self._update_min_width()
 
         self._anim = QVariantAnimation(self)
-        self._anim.setDuration(150)
+        self._anim.setDuration(140)
         self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._anim.valueChanged.connect(self._on_anim)
+
+    def _update_min_width(self):
+        pad_x = 22 if self._compact else 28
+        fm_w = self.fontMetrics().horizontalAdvance(self.text()) + pad_x
+        self.setMinimumWidth(max(64 if self._compact else 90, fm_w))
+
+    def setText(self, text: str):
+        super().setText(text)
+        self._update_min_width()
 
     def _on_anim(self, val):
         self._hover_t = float(val)
@@ -177,18 +171,19 @@ class AnimatedButton(QPushButton):
         )
 
     def paintEvent(self, event):
-        bg_hex, fg_hex, h_bg_hex, bd_hex, h_bd_hex = self.VARIANTS.get(self._variant, self.VARIANTS["primary"])
+        tokens = Palette.BUTTONS
+        bg_hex, fg_hex, h_bg_hex, bd_hex, h_bd_hex = tokens.get(self._variant, tokens["primary"])
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
-        rect = QRectF(self.rect()).adjusted(1.0, 1.0, -1.0, -1.0)
+        rect = QRectF(self.rect()).adjusted(0.8, 0.8, -0.8, -0.8)
         if self._pressed and self.isEnabled():
-            rect = rect.adjusted(0.8, 0.8, -0.8, -0.8)
+            rect = rect.adjusted(0.6, 0.6, -0.6, -0.6)
 
         if not self.isEnabled():
-            bg = QColor("#292B37")
-            bd = QColor("#3A3D4E")
-            fg = QColor("#6272A4")
+            bg = QColor(Palette.SURFACE_ELEVATED)
+            bd = QColor(Palette.BORDER)
+            fg = QColor(Palette.COMMENT)
         else:
             t = self._hover_t
             bg = self._lerp_color(QColor(bg_hex), QColor(h_bg_hex), t)
@@ -197,7 +192,7 @@ class AnimatedButton(QPushButton):
                 bg = bg.darker(108)
             fg = QColor(fg_hex)
 
-        painter.setPen(QPen(bd, 1.2))
+        painter.setPen(QPen(bd, 1.0))
         painter.setBrush(bg)
         painter.drawRoundedRect(rect, self._radius, self._radius)
 
@@ -207,31 +202,25 @@ class AnimatedButton(QPushButton):
 
 
 class StatusBadge(QLabel):
-    """Smooth rounded status pill badge."""
-
-    TONES = {
-        "green": ("#21382D", Palette.GREEN, "#34684B"),
-        "cyan": ("#21313D", Palette.CYAN, "#336A7E"),
-        "purple": ("#2D2742", Palette.PURPLE, "#594488"),
-        "pink": ("#3A2438", Palette.PINK, "#763D6E"),
-        "orange": ("#3B2E24", Palette.ORANGE, "#7C5B3C"),
-        "yellow": ("#383623", Palette.YELLOW, "#706B3E"),
-        "red": ("#3D2227", Palette.RED, "#7A3A43"),
-        "muted": ("#252734", Palette.MUTED_TEXT, "#3E4257"),
-    }
+    """Smooth rounded status pill badge adapting dynamically to the active theme."""
 
     def __init__(self, text: str, tone: str = "muted", parent=None):
         super().__init__(text, parent)
-        self.setFont(QFont(UI_FONT, 8, QFont.Weight.Bold))
+        self._tone = tone
+        self.setFont(QFont(UI_FONT, 8, QFont.Weight.DemiBold))
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.update_badge(text, tone)
 
     def update_badge(self, text: str, tone: str = "muted"):
-        bg, fg, bd = self.TONES.get(tone, self.TONES["muted"])
+        self._tone = tone
         self.setText(text)
+        self.refresh_theme()
+
+    def refresh_theme(self):
+        bg, fg, bd = Palette.BADGE_TONES.get(self._tone, Palette.BADGE_TONES["muted"])
         self.setStyleSheet(
             f"background-color: {bg}; color: {fg}; border: 1px solid {bd}; "
-            f"border-radius: 11px; padding: 3px 10px; font-weight: 700; font-size: 8pt;"
+            f"border-radius: 10px; padding: 3px 9px; font-weight: 600; font-size: 8pt;"
         )
 
 
@@ -245,10 +234,10 @@ class AnimatedToggle(QWidget):
         self._checked = bool(checked)
         self._pos = 1.0 if self._checked else 0.0
         self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
-        self.setMinimumHeight(29 if not subtitle else 42)
+        self.setMinimumHeight(28 if not subtitle else 40)
 
         self._anim = QPropertyAnimation(self, b"thumb_pos", self)
-        self._anim.setDuration(190)
+        self._anim.setDuration(170)
         self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
 
         lay = QHBoxLayout(self)
@@ -263,13 +252,13 @@ class AnimatedToggle(QWidget):
         text_col.setSpacing(1)
         self._lbl = QLabel(label)
         self._lbl.setFont(QFont(UI_FONT, 9.5))
-        self._lbl.setStyleSheet(f"color: {Palette.FOREGROUND}; background: transparent;")
+        self._lbl.setStyleSheet("background: transparent;")
         self._lbl.setWordWrap(True)
         text_col.addWidget(self._lbl)
         if subtitle:
             sub = QLabel(subtitle)
+            sub.setObjectName("MutedText")
             sub.setFont(QFont(MONO_FONT, 8))
-            sub.setStyleSheet(f"color: {Palette.MUTED_TEXT}; background: transparent;")
             sub.setWordWrap(True)
             text_col.addWidget(sub)
 
@@ -313,39 +302,147 @@ class _SwitchPaintBox(QWidget):
     def __init__(self, owner: AnimatedToggle):
         super().__init__(owner)
         self._owner = owner
-        self.setFixedSize(46, 24)
+        self.setFixedSize(44, 22)
 
     def paintEvent(self, event):
         t = self._owner._pos
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
-        c_off = QColor(Palette.CURRENT_LINE)
+        c_off = QColor(Palette.TOGGLE_OFF)
         c_on = QColor(Palette.GREEN)
         track_col = AnimatedButton._lerp_color(c_off, c_on, t)
-        bd_off = QColor(Palette.COMMENT)
+        bd_off = QColor(Palette.BORDER)
         bd_col = AnimatedButton._lerp_color(bd_off, c_on, t)
 
-        painter.setPen(QPen(bd_col, 1.2))
+        painter.setPen(QPen(bd_col, 1.0))
         painter.setBrush(track_col)
-        painter.drawRoundedRect(QRectF(1, 1, 44, 22), 11, 11)
+        painter.drawRoundedRect(QRectF(1, 1, 42, 20), 10, 10)
 
-        # Thumb circle
-        knob_x = 4.0 + t * 22.0
-        knob_col = AnimatedButton._lerp_color(QColor(Palette.FOREGROUND), QColor(Palette.DARK_TEXT), t)
+        knob_x = 4.0 + t * 21.0
+        knob_col = QColor("#FFFFFF") if Palette.IS_DARK or t > 0.3 else QColor("#FFFFFF")
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(knob_col)
-        painter.drawEllipse(QRectF(knob_x, 3.5, 17, 17))
+        painter.drawEllipse(QRectF(knob_x, 3.5, 15, 15))
+
+
+class KpiStatCard(QFrame):
+    """Reference-inspired KPI metric card with crisp vertical left accent stripe."""
+
+    def __init__(self, label: str, value: str, subtext: str = "", tone: str = "accent", parent=None):
+        super().__init__(parent)
+        self._tone = tone
+        self.setObjectName("KpiCard")
+        self.setMinimumHeight(88)
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(16, 12, 14, 12)
+        lay.setSpacing(2)
+
+        self.lbl_top = QLabel(label)
+        self.lbl_top.setObjectName("MutedText")
+        self.lbl_top.setStyleSheet("font-size: 8.8pt; font-weight: 500; background: transparent;")
+        lay.addWidget(self.lbl_top)
+
+        self.lbl_val = QLabel(value)
+        self.lbl_val.setFont(QFont(UI_FONT, 19, QFont.Weight.Bold))
+        self.lbl_val.setStyleSheet("background: transparent;")
+        lay.addWidget(self.lbl_val)
+
+        self.lbl_sub = QLabel(subtext)
+        self.lbl_sub.setObjectName("MutedText")
+        self.lbl_sub.setStyleSheet("font-size: 8.2pt; background: transparent;")
+        lay.addWidget(self.lbl_sub)
+
+    def set_stat(self, value: str, subtext: str = "", tone: Optional[str] = None):
+        self.lbl_val.setText(value)
+        self.lbl_sub.setText(subtext)
+        if tone:
+            self._tone = tone
+        self.update()
+
+    def _stripe_color(self) -> QColor:
+        m = {
+            "accent": Palette.ACCENT,
+            "green": Palette.GREEN,
+            "cyan": Palette.CYAN,
+            "orange": Palette.ORANGE,
+            "red": Palette.RED,
+            "purple": Palette.PURPLE,
+        }
+        return QColor(m.get(self._tone, Palette.ACCENT))
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(self._stripe_color())
+        painter.drawRoundedRect(QRectF(2.0, 10.0, 3.0, self.height() - 20.0), 1.5, 1.5)
+
+
+class SegmentedPills(QWidget):
+    """Horizontal clean pill switcher inspired by MailVet filter chips."""
+
+    selectionChanged = Signal(str)
+
+    def __init__(self, options: list[tuple[str, str]], initial: Optional[str] = None, parent=None):
+        super().__init__(parent)
+        self._options = options
+        self._value = initial or (options[0][0] if options else "")
+        self._buttons: dict[str, QPushButton] = {}
+
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(6)
+        for key, label in options:
+            btn = QPushButton(label, self)
+            btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+            btn.setMinimumHeight(29)
+            btn.clicked.connect(lambda _c=False, k=key: self.set_value(k))
+            lay.addWidget(btn)
+            self._buttons[key] = btn
+        lay.addStretch(1)
+        self.refresh_theme()
+
+    def value(self) -> str:
+        return self._value
+
+    def set_value(self, key: str, emit_signal: bool = True):
+        if key not in self._buttons:
+            return
+        changed = (key != self._value)
+        self._value = key
+        self.refresh_theme()
+        if emit_signal and changed:
+            self.selectionChanged.emit(key)
+
+    def refresh_theme(self):
+        for key, btn in self._buttons.items():
+            active = (key == self._value)
+            if active:
+                btn.setStyleSheet(
+                    f"QPushButton {{ background-color: {Palette.ACCENT_SOFT}; color: {Palette.FOREGROUND}; "
+                    f"border: 1px solid {Palette.ACCENT}; border-radius: 14px; padding: 4px 13px; "
+                    f"font-weight: 600; font-size: 8.8pt; }}"
+                )
+            else:
+                btn.setStyleSheet(
+                    f"QPushButton {{ background-color: {Palette.INPUT_BG}; color: {Palette.MUTED_TEXT}; "
+                    f"border: 1px solid {Palette.BORDER}; border-radius: 14px; padding: 4px 13px; "
+                    f"font-weight: 500; font-size: 8.8pt; }}"
+                    f"QPushButton:hover {{ border-color: {Palette.ACCENT}; color: {Palette.FOREGROUND}; }}"
+                )
 
 
 class CardFrame(QFrame):
-    """Elevated rounded surface card with header, optional pill badge, and clean body layout."""
+    """Elevated clean surface card with minimalist header, subtle badge, and hairline framing."""
 
     def __init__(
         self,
         title: str = "",
         subtitle: str = "",
-        accent: str = Palette.PURPLE,
+        accent: str = "",
         badge_text: str = "",
         badge_tone: str = "cyan",
         parent=None,
@@ -353,20 +450,16 @@ class CardFrame(QFrame):
         super().__init__(parent)
         self.setObjectName("CardFrame")
         self.body_layout = QVBoxLayout(self)
-        self.body_layout.setContentsMargins(16, 13, 16, 13)
-        self.body_layout.setSpacing(8)
+        self.body_layout.setContentsMargins(18, 15, 18, 15)
+        self.body_layout.setSpacing(9)
 
         self.badge: Optional[StatusBadge] = None
         if title or badge_text:
             hdr = QHBoxLayout()
             hdr.setSpacing(8)
             if title:
-                dot = QLabel("●")
-                dot.setStyleSheet(f"color: {accent}; font-size: 11pt; background: transparent;")
-                hdr.addWidget(dot)
                 title_lbl = QLabel(title)
                 title_lbl.setObjectName("CardTitle")
-                title_lbl.setStyleSheet("background: transparent;")
                 hdr.addWidget(title_lbl)
             hdr.addStretch(1)
             if badge_text:
@@ -378,7 +471,6 @@ class CardFrame(QFrame):
             sub = QLabel(subtitle)
             sub.setObjectName("MutedText")
             sub.setWordWrap(True)
-            sub.setStyleSheet(f"color: {Palette.MUTED_TEXT}; background: transparent;")
             self.body_layout.addWidget(sub)
 
 
@@ -387,7 +479,7 @@ class ShimmerProgressBar(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setFixedSize(170, 8)
+        self.setFixedSize(170, 6)
         self._phase = 0.0
         self._running = False
         self._timer = QTimer(self)
@@ -415,8 +507,8 @@ class ShimmerProgressBar(QWidget):
         rect = QRectF(self.rect())
 
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(Palette.SIDEBAR))
-        painter.drawRoundedRect(rect, 4, 4)
+        painter.setBrush(QColor(Palette.CURRENT_LINE))
+        painter.drawRoundedRect(rect, 3, 3)
 
         if not self._running:
             return
@@ -425,19 +517,19 @@ class ShimmerProgressBar(QWidget):
         seg_w = w * 0.45
         sx = (w + seg_w) * self._phase - seg_w
         grad = QLinearGradient(sx, 0, sx + seg_w, 0)
-        grad.setColorAt(0.0, QColor(Palette.PURPLE))
-        grad.setColorAt(0.5, QColor(Palette.PINK))
-        grad.setColorAt(1.0, QColor(Palette.CYAN))
+        grad.setColorAt(0.0, QColor(Palette.ACCENT))
+        grad.setColorAt(0.5, QColor(Palette.CYAN))
+        grad.setColorAt(1.0, QColor(Palette.GREEN))
 
         path = QPainterPath()
-        path.addRoundedRect(rect, 4, 4)
+        path.addRoundedRect(rect, 3, 3)
         painter.setClipPath(path)
         painter.setBrush(grad)
-        painter.drawRoundedRect(QRectF(sx, 0, seg_w, rect.height()), 4, 4)
+        painter.drawRoundedRect(QRectF(sx, 0, seg_w, rect.height()), 3, 3)
 
 
 class SmoothScrollPage(QScrollArea):
-    """Clean vertical scroll page with transparent background and constrained width so cards never clip horizontally."""
+    """Clean vertical scroll page constraining width cleanly so cards never clip horizontally."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -445,11 +537,11 @@ class SmoothScrollPage(QScrollArea):
         self.setFrameShape(QFrame.Shape.NoFrame)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.container = QWidget()
+        self.container.setObjectName("ScrollContainer")
         self.container.setMinimumWidth(0)
-        self.container.setStyleSheet(f"background-color: {Palette.BACKGROUND};")
         self.page_layout = QVBoxLayout(self.container)
-        self.page_layout.setContentsMargins(20, 14, 20, 14)
-        self.page_layout.setSpacing(12)
+        self.page_layout.setContentsMargins(24, 18, 24, 20)
+        self.page_layout.setSpacing(14)
         self.setWidget(self.container)
 
     def resizeEvent(self, event):
@@ -460,7 +552,7 @@ class SmoothScrollPage(QScrollArea):
 
 
 class AnimatedStackedWidget(QStackedWidget):
-    """Smooth fade + gentle subtle slide view switcher."""
+    """Smooth fade view switcher."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -485,8 +577,8 @@ class AnimatedStackedWidget(QStackedWidget):
         self._effect = effect
 
         anim = QPropertyAnimation(effect, b"opacity", self)
-        anim.setDuration(190)
-        anim.setStartValue(0.15)
+        anim.setDuration(170)
+        anim.setStartValue(0.2)
         anim.setEndValue(1.0)
         anim.setEasingCurve(QEasingCurve.Type.OutCubic)
 
@@ -547,12 +639,12 @@ class _RoundedImageCanvas(QWidget):
 
         outer = QRectF(self.rect()).adjusted(1, 1, -1, -1)
         painter.setPen(QPen(QColor(Palette.BORDER), 1.0))
-        painter.setBrush(QColor(Palette.SIDEBAR))
-        painter.drawRoundedRect(outer, 12, 12)
+        painter.setBrush(QColor(Palette.INPUT_BG))
+        painter.drawRoundedRect(outer, 10, 10)
 
         if self._pixmap is None or self._pixmap.isNull():
             painter.setPen(QColor(Palette.MUTED_TEXT))
-            painter.setFont(QFont(UI_FONT, 10))
+            painter.setFont(QFont(UI_FONT, 9.5))
             painter.drawText(outer.adjusted(20, 20, -20, -20), Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, self._empty_msg)
             return
 
@@ -568,7 +660,7 @@ class _RoundedImageCanvas(QWidget):
         target = QRectF(tx, ty, scaled.width(), scaled.height())
 
         clip = QPainterPath()
-        clip.addRoundedRect(target, 9, 9)
+        clip.addRoundedRect(target, 8, 8)
         painter.setClipPath(clip)
         if self._pixmap.hasAlphaChannel():
             painter.fillRect(target, QColor("#F5F2EA"))
@@ -582,7 +674,6 @@ class ImageZoomDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle(f"Preview — {image_path.name}")
         self.resize(980, 760)
-        self.setStyleSheet(f"background-color: {Palette.BACKGROUND}; color: {Palette.FOREGROUND};")
         self._zoom = 1.0
         self._raw_pm = QPixmap()
 
@@ -598,7 +689,7 @@ class ImageZoomDialog(QDialog):
 
         bar = QHBoxLayout()
         info = QLabel(f"{image_path.name}  ({self._raw_pm.width()}×{self._raw_pm.height()}px)")
-        info.setStyleSheet(f"color: {Palette.CYAN}; font-family: '{MONO_FONT}', monospace; font-size: 9.5pt;")
+        info.setObjectName("AccentHeading")
         bar.addWidget(info)
         bar.addStretch(1)
 
@@ -616,7 +707,7 @@ class ImageZoomDialog(QDialog):
         self._scroll.setWidgetResizable(True)
         self._img_lbl = QLabel()
         self._img_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._img_lbl.setStyleSheet(f"background-color: {Palette.SIDEBAR}; border-radius: 12px;")
+        self._img_lbl.setStyleSheet(f"background-color: {Palette.INPUT_BG}; border-radius: 10px;")
         self._scroll.setWidget(self._img_lbl)
         lay.addWidget(self._scroll, 1)
 
@@ -647,27 +738,27 @@ class ImagePreviewCard(QFrame):
         self._current_path: Optional[Path] = None
 
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(14, 12, 14, 14)
+        lay.setContentsMargins(16, 13, 16, 14)
         lay.setSpacing(10)
 
         hdr = QHBoxLayout()
         hdr.setSpacing(8)
         self.title_lbl = QLabel(title)
         self.title_lbl.setObjectName("CardTitle")
-        self.title_lbl.setStyleSheet("background: transparent;")
         hdr.addWidget(self.title_lbl)
 
         self.meta_lbl = QLabel("")
+        self.meta_lbl.setObjectName("MutedText")
         self.meta_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.meta_lbl.setMinimumWidth(0)
-        self.meta_lbl.setStyleSheet(f"color: {Palette.CYAN}; font-family: '{MONO_FONT}', monospace; font-size: 8.5pt; background: transparent;")
+        self.meta_lbl.setStyleSheet(f"font-family: '{MONO_FONT}', monospace; font-size: 8.5pt; background: transparent;")
         hdr.addWidget(self.meta_lbl, 1)
 
         self.zoom_btn = AnimatedButton("Zoom", "ghost", compact=True)
         self.zoom_btn.clicked.connect(self._open_zoom)
         hdr.addWidget(self.zoom_btn)
 
-        self.open_btn = AnimatedButton("Open File", "outline_cyan", compact=True)
+        self.open_btn = AnimatedButton("Open File", "secondary", compact=True)
         self.open_btn.clicked.connect(self._open_current)
         hdr.addWidget(self.open_btn)
         lay.addLayout(hdr)
@@ -703,67 +794,79 @@ class ImagePreviewCard(QFrame):
 
 
 class SideNavButton(QWidget):
-    """Smooth rounded sidebar navigation button with SVG icon, subtitle, and hover animation."""
+    """Sleek single-line SaaS-style sidebar navigation button with crisp icon and optional count pill."""
 
     clicked = Signal()
 
-    def __init__(self, key: str, title: str, subtitle: str, icon_name: str, parent=None):
+    def __init__(self, key: str, title: str, subtitle: str = "", icon_name: str = "zap", parent=None):
         super().__init__(parent)
         self.key = key
         self._icon_name = icon_name
         self._active = False
         self._hover_t = 0.0
         self._dot_color = Palette.COMMENT
-        self.setFixedHeight(54)
+        self.setFixedHeight(38)
         self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
 
         self._anim = QVariantAnimation(self)
-        self._anim.setDuration(140)
+        self._anim.setDuration(130)
         self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._anim.valueChanged.connect(lambda v: (setattr(self, "_hover_t", float(v)), self.update()))
 
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(16, 8, 12, 8)
+        lay.setContentsMargins(12, 4, 10, 4)
         lay.setSpacing(10)
 
         self._icon_lbl = QLabel()
-        self._icon_lbl.setFixedSize(20, 20)
+        self._icon_lbl.setFixedSize(16, 16)
         self._icon_lbl.setStyleSheet("background: transparent;")
         lay.addWidget(self._icon_lbl)
 
-        col = QVBoxLayout()
-        col.setContentsMargins(0, 0, 0, 0)
-        col.setSpacing(1)
         self._title = QLabel(title)
         self._title.setFont(QFont(UI_FONT, 9.5, QFont.Weight.DemiBold))
         self._title.setStyleSheet("background: transparent;")
-        col.addWidget(self._title)
-        self._sub = QLabel(subtitle)
-        self._sub.setFont(QFont(MONO_FONT, 8))
-        self._sub.setStyleSheet(f"color: {Palette.MUTED_TEXT}; background: transparent;")
-        col.addWidget(self._sub)
-        lay.addLayout(col, 1)
+        lay.addWidget(self._title, 1)
 
-        self._dot = QLabel("●")
-        self._dot.setFont(QFont(UI_FONT, 8))
-        self._dot.setStyleSheet(f"color: {Palette.COMMENT}; background: transparent;")
+        self._count_lbl = QLabel("")
+        self._count_lbl.setVisible(False)
+        self._count_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        lay.addWidget(self._count_lbl)
+
+        self._dot = QLabel("")
+        self._dot.setFixedSize(6, 6)
+        self._dot.setStyleSheet("background: transparent;")
         lay.addWidget(self._dot)
 
-        self._refresh_colors()
+        self.refresh_theme()
 
     def set_active(self, active: bool):
         self._active = active
-        self._refresh_colors()
+        self.refresh_theme()
         self.update()
+
+    def set_count(self, count_text: str = ""):
+        if count_text:
+            self._count_lbl.setText(count_text)
+            self._count_lbl.setVisible(True)
+            self._dot.setVisible(False)
+        else:
+            self._count_lbl.setVisible(False)
+            self._dot.setVisible(True)
+        self.refresh_theme()
 
     def set_dot_color(self, color: str):
         self._dot_color = color
-        self._dot.setStyleSheet(f"color: {color}; background: transparent;")
+        self._dot.setStyleSheet(f"background-color: {color}; border-radius: 3px;")
 
-    def _refresh_colors(self):
-        icon_col = Palette.CYAN if self._active else Palette.MUTED_TEXT
-        self._icon_lbl.setPixmap(render_svg_pixmap(self._icon_name, icon_col, 18))
-        self._title.setStyleSheet(f"color: {Palette.CYAN if self._active else Palette.FOREGROUND}; background: transparent;")
+    def refresh_theme(self):
+        icon_col = Palette.ACCENT if self._active else Palette.MUTED_TEXT
+        text_col = Palette.FOREGROUND if self._active else Palette.MUTED_TEXT
+        self._icon_lbl.setPixmap(render_svg_pixmap(self._icon_name, icon_col, 16))
+        self._title.setStyleSheet(f"color: {text_col}; background: transparent;")
+        self._count_lbl.setStyleSheet(
+            f"background-color: {Palette.ACCENT_SOFT}; color: {Palette.ACCENT}; "
+            f"border-radius: 9px; padding: 1px 7px; font-size: 7.8pt; font-weight: 700;"
+        )
 
     def enterEvent(self, event):
         self._anim.stop()
@@ -787,20 +890,21 @@ class SideNavButton(QWidget):
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        rect = QRectF(self.rect()).adjusted(4, 2, -4, -2)
+        rect = QRectF(self.rect()).adjusted(2, 1, -2, -1)
 
         if self._active:
-            bg = QColor("#35384B")
+            bg = QColor(Palette.NAV_ACTIVE_BG)
+            painter.setPen(QPen(QColor(Palette.BORDER), 0.8))
         else:
-            bg = AnimatedButton._lerp_color(QColor(Palette.SIDEBAR), QColor("#2D3040"), self._hover_t)
+            bg = AnimatedButton._lerp_color(QColor(Palette.SIDEBAR), QColor(Palette.NAV_HOVER_BG), self._hover_t)
+            painter.setPen(Qt.PenStyle.NoPen)
 
-        painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(bg)
-        painter.drawRoundedRect(rect, 11, 11)
+        painter.drawRoundedRect(rect, 9, 9)
 
 
 class SlidingNavRail(QWidget):
-    """Sidebar navigation list with a floating vertical indicator pill sliding smoothly to the active tab."""
+    """Clean vertical navigation list with smooth active pill transitions."""
 
     nav_selected = Signal(str)
 
@@ -808,8 +912,8 @@ class SlidingNavRail(QWidget):
         super().__init__(parent)
         self._buttons: dict[str, SideNavButton] = {}
         self._lay = QVBoxLayout(self)
-        self._lay.setContentsMargins(6, 4, 6, 4)
-        self._lay.setSpacing(4)
+        self._lay.setContentsMargins(8, 6, 8, 6)
+        self._lay.setSpacing(3)
 
         for key, title, sub, icon in items:
             btn = SideNavButton(key, title, sub, icon, self)
@@ -817,47 +921,26 @@ class SlidingNavRail(QWidget):
             self._lay.addWidget(btn)
             self._buttons[key] = btn
 
-        self._pill = QFrame(self)
-        self._pill.setFixedSize(4, 26)
-        self._pill.setStyleSheet(
-            f"background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 {Palette.PINK}, stop:1 {Palette.PURPLE}); "
-            "border-radius: 2px;"
-        )
-        self._pill.raise_()
-
-        self._pill_anim = QPropertyAnimation(self._pill, b"pos", self)
-        self._pill_anim.setDuration(220)
-        self._pill_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._active_key = items[0][0]
 
     def set_active(self, key: str, animate: bool = True):
         self._active_key = key
         for k, btn in self._buttons.items():
             btn.set_active(k == key)
-        self._move_pill(key, animate)
 
     def set_dot(self, key: str, color: str):
         btn = self._buttons.get(key)
         if btn:
             btn.set_dot_color(color)
 
-    def _move_pill(self, key: str, animate: bool):
+    def set_count(self, key: str, text: str = ""):
         btn = self._buttons.get(key)
-        if not btn:
-            return
-        target_y = btn.y() + (btn.height() - self._pill.height()) // 2
-        target = QPoint(8, target_y)
-        self._pill_anim.stop()
-        if animate and btn.y() > 0:
-            self._pill_anim.setStartValue(self._pill.pos())
-            self._pill_anim.setEndValue(target)
-            self._pill_anim.start()
-        else:
-            self._pill.move(target)
+        if btn:
+            btn.set_count(text)
 
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        self._move_pill(self._active_key, animate=False)
+    def refresh_theme(self):
+        for btn in self._buttons.values():
+            btn.refresh_theme()
 
 
 class DrawingPadWidget(QWidget):
@@ -865,9 +948,9 @@ class DrawingPadWidget(QWidget):
 
     strokesChanged = Signal()
 
-    def __init__(self, width: int = 440, height: int = 190, parent=None):
+    def __init__(self, width: int = 440, height: int = 180, parent=None):
         super().__init__(parent)
-        self.setMinimumSize(width, height)
+        self.setMinimumSize(min(320, width), height)
         self.setFixedHeight(height)
         self.setCursor(QCursor(Qt.CursorShape.CrossCursor))
         self._strokes: list[tuple[int, list[QPoint]]] = []
@@ -937,29 +1020,28 @@ class DrawingPadWidget(QWidget):
         r = QRectF(self.rect()).adjusted(1, 1, -1, -1)
 
         clip = QPainterPath()
-        clip.addRoundedRect(r, 12, 12)
+        clip.addRoundedRect(r, 10, 10)
         painter.setClipPath(clip)
         painter.fillRect(r, QColor("#FAFAF6"))
 
-        # Subtle ruled guide lines (not exported in to_qimage)
         baseline_y = int(self.height() * 0.72)
         midline_y = int(self.height() * 0.44)
-        painter.setPen(QPen(QColor("#D8DEE9"), 1, Qt.PenStyle.DashLine))
+        painter.setPen(QPen(QColor("#DCE2EC"), 1, Qt.PenStyle.DashLine))
         painter.drawLine(14, midline_y, self.width() - 14, midline_y)
-        painter.setPen(QPen(QColor("#88A2CC"), 1.2, Qt.PenStyle.SolidLine))
+        painter.setPen(QPen(QColor("#8AA4CF"), 1.2, Qt.PenStyle.SolidLine))
         painter.drawLine(14, baseline_y, self.width() - 14, baseline_y)
 
         if not self.has_ink():
             painter.setPen(QColor("#8B95AA"))
-            painter.setFont(QFont(UI_FONT, 10))
+            painter.setFont(QFont(UI_FONT, 9.5))
             painter.drawText(r, Qt.AlignmentFlag.AlignCenter, "Write smoothly here with your mouse or stylus")
 
         self._draw_strokes(painter, QColor("#152B78"))
 
         painter.setClipping(False)
-        painter.setPen(QPen(QColor(Palette.PURPLE), 1.5))
+        painter.setPen(QPen(QColor(Palette.BORDER), 1.2))
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawRoundedRect(r, 12, 12)
+        painter.drawRoundedRect(r, 10, 10)
 
     def to_qimage(self, scale: int = 2) -> QImage:
         """Render clean high-res strokes on pure white background for ink extraction."""
@@ -975,7 +1057,7 @@ class DrawingPadWidget(QWidget):
 
 
 class PenColorSwatch(QWidget):
-    """Single circular ink swatch with smooth animated hover/selection ring."""
+    """Single circular ink swatch with smooth selection ring."""
 
     clicked = Signal(str)
 
@@ -1004,7 +1086,7 @@ class PenColorSwatch(QWidget):
         cx, cy = self.width() / 2.0, self.height() / 2.0
 
         if self._selected:
-            p.setPen(QPen(QColor(Palette.CYAN), 2.2))
+            p.setPen(QPen(QColor(Palette.ACCENT), 2.0))
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawEllipse(QRectF(2.0, 2.0, self.width() - 4, self.height() - 4))
 
@@ -1018,7 +1100,7 @@ class PenColorSwatch(QWidget):
             p.setBrush(grad)
         else:
             p.setBrush(QColor(self.hex_color))
-        p.setPen(QPen(QColor("#565B73"), 1))
+        p.setPen(QPen(QColor(Palette.BORDER), 1))
         p.drawEllipse(rect)
 
 
@@ -1028,13 +1110,13 @@ class PenColorPicker(QWidget):
     colorChanged = Signal(str)
 
     PRESETS = [
-        ("original", "Original Scanned Ink", "#8B97BD", True),
-        ("blue", "Royal Ballpoint Blue", "#193CD2", False),
-        ("navy", "Deep Navy Blue", "#122264", False),
-        ("gel_blue", "Bright Gel Blue", "#1C5AE6", False),
-        ("black", "Jet Black Ballpoint", "#1C1E26", False),
-        ("red", "Red Grading Ink", "#C82328", False),
-        ("green", "Forest Green Ink", "#147A3C", False),
+        ("original", "Original Ink", "#8B97BD", True),
+        ("blue", "Royal Blue", "#193CD2", False),
+        ("navy", "Deep Navy", "#122264", False),
+        ("gel_blue", "Gel Blue", "#1C5AE6", False),
+        ("black", "Jet Black", "#1C1E26", False),
+        ("red", "Red Ink", "#C82328", False),
+        ("green", "Green Ink", "#147A3C", False),
         ("purple", "Violet Ink", "#6E23AA", False),
     ]
 
@@ -1058,9 +1140,10 @@ class PenColorPicker(QWidget):
         lay.addWidget(self.custom_btn)
 
         self.active_lbl = QLabel("")
+        self.active_lbl.setObjectName("MutedText")
         self.active_lbl.setMinimumWidth(0)
         self.active_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        self.active_lbl.setStyleSheet(f"color: {Palette.CYAN}; font-family: '{MONO_FONT}', monospace; font-size: 8.5pt; background: transparent;")
+        self.active_lbl.setStyleSheet(f"font-family: '{MONO_FONT}', monospace; font-size: 8.5pt; background: transparent;")
         lay.addWidget(self.active_lbl, 1)
         self.set_color(self._value, emit_signal=False)
 

@@ -1,15 +1,13 @@
 """
-Step 3 View: Assignment Renderer Studio (PySide6 Rounded Modern UI)
-- Clean document picker & built-in Quick Note / Markdown composer (plus optional AI API cleanup)
-- Pen ink color swatches & custom color picker
-- Multi-page output sequence awareness + all 3_render_on_template.py realism options
-- Multi-page output pager with rounded preview & click-to-zoom lightbox
+Step 3 View: Render Studio
+- Minimal header, Pen Ink Color swatches, AI Note Composer & Live Output Pager
+- Adapts dynamically to Dark, Dracula, and Light themes
 """
 
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -26,7 +24,7 @@ from PySide6.QtWidgets import (
 
 from gui.api_helper import DEFAULT_MODELS, format_text_for_notebook
 from gui.backend import AppBackend, EnvStatus
-from gui.theme import MONO_FONT, Palette
+from gui.theme import MONO_FONT
 from gui.widgets import (
     AnimatedButton,
     AnimatedToggle,
@@ -55,7 +53,7 @@ SAMPLE_NOTE = """Algorithms & Complexity - Quick Notes
 
 
 class NoteComposerDialog(QDialog):
-    """Smooth modal dialog for writing Markdown notes with inline diagrams and optional AI API formatting."""
+    """Modal dialog for composing Markdown notes with inline diagrams and optional AI API formatting."""
 
     _sig_ai_done = Signal(bool, str)
 
@@ -68,7 +66,6 @@ class NoteComposerDialog(QDialog):
 
         self.setWindowTitle("Quick Note & Diagram Markdown Composer")
         self.resize(800, 580)
-        self.setStyleSheet(f"background-color: {Palette.BACKGROUND}; color: {Palette.FOREGROUND};")
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(18, 16, 18, 16)
@@ -76,21 +73,21 @@ class NoteComposerDialog(QDialog):
 
         top = QHBoxLayout()
         lbl = QLabel("Filename (.md / .txt):")
-        lbl.setStyleSheet(f"color: {Palette.CYAN}; font-weight: 600;")
+        lbl.setObjectName("AccentHeading")
         self.name_edit = QLineEdit("quick_notes.md")
         top.addWidget(lbl)
         top.addWidget(self.name_edit, 1)
 
-        self.ai_btn = AnimatedButton("Clean / Format with AI API", "outline_purple", compact=True)
+        self.ai_btn = AnimatedButton("Clean / Format with AI API", "secondary", compact=True)
         self.ai_btn.clicked.connect(self._format_with_ai)
         top.addWidget(self.ai_btn)
         lay.addLayout(top)
 
         tip = QLabel(
-            "Tip: Include [TREE: ...], [GRAPH: ...], [ARRAY: ...] or Markdown | Pipe | Tables | anywhere inside your text. "
-            "Or paste messy notes and click 'Clean / Format with AI API'."
+            "Include [TREE: ...], [GRAPH: ...], [ARRAY: ...] or Markdown | Pipe | Tables | anywhere, "
+            "or paste raw notes and click 'Clean / Format with AI API'."
         )
-        tip.setStyleSheet(f"color: {Palette.YELLOW}; font-size: 9pt;")
+        tip.setObjectName("MutedText")
         tip.setWordWrap(True)
         lay.addWidget(tip)
 
@@ -101,7 +98,7 @@ class NoteComposerDialog(QDialog):
 
         bot = QHBoxLayout()
         self.ai_lbl = QLabel("")
-        self.ai_lbl.setStyleSheet(f"color: {Palette.MUTED_TEXT}; font-size: 9pt;")
+        self.ai_lbl.setObjectName("MutedText")
         bot.addWidget(self.ai_lbl, 1)
         cancel_btn = AnimatedButton("Cancel", "secondary")
         cancel_btn.clicked.connect(self.reject)
@@ -129,7 +126,6 @@ class NoteComposerDialog(QDialog):
             return
         self.ai_btn.setEnabled(False)
         self.ai_lbl.setText(f"Formatting with {prov} ({model})...")
-        self.ai_lbl.setStyleSheet(f"color: {Palette.CYAN}; font-size: 9pt;")
 
         def worker():
             try:
@@ -145,10 +141,12 @@ class NoteComposerDialog(QDialog):
         if ok:
             self.editor.setPlainText(payload)
             self.ai_lbl.setText("Formatted cleanly for notebook rendering.")
-            self.ai_lbl.setStyleSheet(f"color: {Palette.GREEN}; font-size: 9pt;")
+            self.ai_lbl.setObjectName("SuccessText")
         else:
             self.ai_lbl.setText(f"API error: {payload}")
-            self.ai_lbl.setStyleSheet(f"color: {Palette.RED}; font-size: 9pt;")
+            self.ai_lbl.setObjectName("WarnText")
+        self.ai_lbl.style().unpolish(self.ai_lbl)
+        self.ai_lbl.style().polish(self.ai_lbl)
 
     def _on_save(self):
         name = self.name_edit.text().strip() or "quick_note.md"
@@ -177,12 +175,23 @@ class RenderStudioView(SmoothScrollPage):
         lay = self.page_layout
         cfg = self.backend.config
 
+        # Clean Reference Header
         hdr = QHBoxLayout()
-        t = QLabel("Step 3: Write Assignment & Render PDF")
+        h_left = QVBoxLayout()
+        h_left.setSpacing(2)
+        t = QLabel("Render Studio")
         t.setObjectName("PageTitle")
-        hdr.addWidget(t)
-        hdr.addStretch(1)
-        b_diag = AnimatedButton("Open Graphs & Tables Studio ->", "outline_purple")
+        sub = QLabel("Pick your assignment, choose pen ink color and realism effects, and export notebook-ready handwritten PDFs.")
+        sub.setObjectName("MutedText")
+        sub.setWordWrap(True)
+        h_left.addWidget(t)
+        h_left.addWidget(sub)
+        hdr.addLayout(h_left, 1)
+
+        b_note = AnimatedButton("Quick Note / AI Format", "secondary")
+        b_note.clicked.connect(self._open_note_composer)
+        hdr.addWidget(b_note)
+        b_diag = AnimatedButton("Graphs & Tables ->", "primary")
         b_diag.clicked.connect(lambda: self.app.show_view("diagrams"))
         hdr.addWidget(b_diag)
         lay.addLayout(hdr)
@@ -194,9 +203,8 @@ class RenderStudioView(SmoothScrollPage):
         left_w.setSpacing(12)
 
         self.doc_card = CardFrame(
-            "1. Input Document (.docx, .pdf, .txt, .md)",
-            "Pick an assignment file or compose/format a Markdown note with inline graphs, trees & tables.",
-            accent=Palette.CYAN,
+            "Input Document (.docx, .pdf, .txt, .md)",
+            "Select an assignment file from input_pdfs/ or browse anywhere on disk.",
             badge_text="0 DOCS",
         )
 
@@ -207,29 +215,21 @@ class RenderStudioView(SmoothScrollPage):
         self.doc_combo.setMinimumWidth(140)
         self.doc_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.doc_combo.currentIndexChanged.connect(self._on_doc_combo_changed)
-        b_br = AnimatedButton("Browse Doc...", "cyan")
+        b_br = AnimatedButton("Browse...", "secondary")
         b_br.clicked.connect(self._browse_doc)
+        b_in_dir = AnimatedButton("Folder", "ghost", compact=True)
+        b_in_dir.clicked.connect(lambda: open_path_in_os(self.backend.workspace / "input_pdfs"))
         pick_row.addWidget(self.doc_combo, 1)
         pick_row.addWidget(b_br)
+        pick_row.addWidget(b_in_dir)
         self.doc_card.body_layout.addLayout(pick_row)
-
-        note_row = QHBoxLayout()
-        note_row.setSpacing(8)
-        b_note = AnimatedButton("Write Quick Note / AI Format", "secondary")
-        b_note.clicked.connect(self._open_note_composer)
-        b_in_dir = AnimatedButton("Open input_pdfs", "outline_cyan")
-        b_in_dir.clicked.connect(lambda: open_path_in_os(self.backend.workspace / "input_pdfs"))
-        note_row.addWidget(b_note)
-        note_row.addWidget(b_in_dir)
-        note_row.addStretch(1)
-        self.doc_card.body_layout.addLayout(note_row)
         left_w.addWidget(self.doc_card)
 
         # Options card
-        opt_card = CardFrame("2. Pen Ink, Realism & Page Options", accent=Palette.PURPLE)
+        opt_card = CardFrame("Pen Ink, Page Order & Realism")
 
         ink_lbl = QLabel("Pen Ink Color:")
-        ink_lbl.setStyleSheet(f"color: {Palette.CYAN}; font-weight: 700; font-size: 9.5pt; background: transparent;")
+        ink_lbl.setObjectName("AccentHeading")
         opt_card.body_layout.addWidget(ink_lbl)
         self.pen_picker = PenColorPicker(initial=cfg.get("last_pen_color", "original"))
         opt_card.body_layout.addWidget(self.pen_picker)
@@ -247,7 +247,7 @@ class RenderStudioView(SmoothScrollPage):
             self.r_style_cb.setCurrentIndex(idx)
 
         self.date_e = QLineEdit(cfg.get("last_date", ""))
-        self.date_e.setPlaceholderText("Leave blank to omit handwritten Date")
+        self.date_e.setPlaceholderText("Optional handwritten header date")
 
         cov_row = QHBoxLayout()
         cov_row.setSpacing(6)
@@ -263,8 +263,8 @@ class RenderStudioView(SmoothScrollPage):
         seq_row = QHBoxLayout()
         seq_row.setSpacing(8)
         self.seq_lbl = QLabel("Right -> Left Loop")
-        self.seq_lbl.setStyleSheet(f"color: {Palette.CYAN}; font-family: '{MONO_FONT}', monospace; font-size: 9pt; background: transparent;")
-        b_seq_cfg = AnimatedButton("Change in Step 2", "ghost", compact=True)
+        self.seq_lbl.setObjectName("AccentHeading")
+        b_seq_cfg = AnimatedButton("Change Order", "ghost", compact=True)
         b_seq_cfg.clicked.connect(lambda: self.app.show_view("templates"))
         seq_row.addWidget(self.seq_lbl)
         seq_row.addWidget(b_seq_cfg)
@@ -273,14 +273,14 @@ class RenderStudioView(SmoothScrollPage):
         form.addRow("Output PDF Name:", self.output_name_e)
         form.addRow("Variation Style:", self.r_style_cb)
         form.addRow("Handwritten Date:", self.date_e)
-        form.addRow("Cover Page (Page 1):", cov_row)
+        form.addRow("Cover Page (P1):", cov_row)
         form.addRow("Start Line P1:", self.start_line_e)
         form.addRow("Page Order:", seq_row)
         opt_card.body_layout.addLayout(form)
 
         sep = QFrame()
+        sep.setObjectName("HairlineDivider")
         sep.setFixedHeight(1)
-        sep.setStyleSheet(f"background-color: {Palette.BORDER};")
         opt_card.body_layout.addWidget(sep)
 
         self.t_clean_date = AnimatedToggle("Erase Printed 'Date ____' Label", bool(cfg.get("last_clean_printed_date", False)))
@@ -294,28 +294,28 @@ class RenderStudioView(SmoothScrollPage):
 
         left_w.addWidget(opt_card)
 
-        self.render_cta = AnimatedButton("Generate Handwritten Assignment PDF", "success")
-        self.render_cta.setMinimumHeight(44)
+        self.render_cta = AnimatedButton("Generate Handwritten Assignment PDF", "primary")
+        self.render_cta.setMinimumHeight(42)
         self.render_cta.clicked.connect(self._start_render)
         left_w.addWidget(self.render_cta)
         left_w.addStretch(1)
 
         split.addLayout(left_w, 5)
 
-        # Right column: Pager + Rounded Preview
+        # Right column: Clean Page Bar + Preview Card
         right_w = QVBoxLayout()
         right_w.setSpacing(10)
 
         nav = QFrame()
         nav.setObjectName("CardFrame")
         nav_l = QHBoxLayout(nav)
-        nav_l.setContentsMargins(12, 10, 12, 10)
+        nav_l.setContentsMargins(12, 9, 12, 9)
         nav_l.setSpacing(8)
 
         b_prev = AnimatedButton("< Prev", "secondary", compact=True)
         b_prev.clicked.connect(lambda: self._step_page(-1))
         self.page_lbl = QLabel("No pages yet")
-        self.page_lbl.setStyleSheet(f"color: {Palette.CYAN}; font-weight: 700; padding: 0 6px; background: transparent;")
+        self.page_lbl.setObjectName("AccentHeading")
         b_next = AnimatedButton("Next >", "secondary", compact=True)
         b_next.clicked.connect(lambda: self._step_page(1))
 
@@ -326,7 +326,7 @@ class RenderStudioView(SmoothScrollPage):
 
         b_open_pdf = AnimatedButton("Open PDF", "primary", compact=True)
         b_open_pdf.clicked.connect(self._open_compiled_pdf)
-        b_open_out = AnimatedButton("Folder", "outline_cyan", compact=True)
+        b_open_out = AnimatedButton("Folder", "secondary", compact=True)
         b_open_out.clicked.connect(lambda: open_path_in_os(self.backend.workspace / "output_pages"))
         nav_l.addWidget(b_open_pdf)
         nav_l.addWidget(b_open_out)

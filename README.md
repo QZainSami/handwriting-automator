@@ -17,7 +17,7 @@
 **Handwriting Automator** captures how *you* actually write—your letter shapes, custom word signatures, pen ink color, natural slant drift, and page margins—and composes complete assignments onto photos of your real spiral/lined notebook pages or generated digital paper.
 
 ### ✨ Highlights
-- **Cross-Platform Desktop App (Windows `.exe` + Universal Linux)**: Built with hardware-accelerated PySide6 cards, smooth retractable sidebar & terminal drawer, lightbox zoom preview, and automatic `.venv` setup. Linux builds target `glibc 2.35` with X11 + Wayland support so one package runs across **Fedora, Arch, Ubuntu, Debian, openSUSE, EndeavourOS, and Pop!_OS**.
+- **Cross-Platform Desktop App (Windows `.exe` + Universal Linux)**: Built with a modern minimalist PySide6 workspace featuring live **Dark Mode**, **Dracula**, and **Light Mode** themes, KPI dashboard cards, smooth retractable sidebar & terminal drawer, lightbox zoom preview, and automatic `.venv` setup. Linux builds target `glibc 2.35` with X11 + Wayland support so one package runs across **Fedora, Arch, Ubuntu, Debian, openSUSE, EndeavourOS, and Pop!_OS**.
 - **2-Page Calibration + Sentences & Paragraphs Sheet**:
   - **Page 1**: 79 clean core boxes (`A–Z`, `a–z`, `0–9`, 17 punctuation symbols — zero filler clutter) with 4 corner alignment squares.
   - **Page 2**: Structured training sentences and **2 full paragraphs** to copy onto paper for natural connected writing samples.
@@ -59,7 +59,7 @@
     </td>
     <td align="center" width="33%">
       <img src="assets/screenshots/06_settings_downloads.png" width="280" alt="Settings, Disk Usage & API"/><br/>
-      <b>Settings, Disk Space &amp; API</b><br/><sub>Per-engine disk breakdown, API setup &amp; retractable drawers</sub>
+      <b>Settings, Themes &amp; Disk Space</b><br/><sub>Dark / Dracula / Light themes, disk breakdown &amp; API setup</sub>
     </td>
   </tr>
 </table>

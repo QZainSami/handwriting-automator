@@ -281,6 +281,7 @@ class AppBackend:
     def _load_config(self) -> dict:
         defaults = {
             "setup_completed": False,
+            "theme": "dark",
             "selected_option": "A",
             "active_options": ["A"],
             "pytorch_variant": "cuda124",
