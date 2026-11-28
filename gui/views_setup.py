@@ -1,23 +1,30 @@
 """
-Setup Wizard & Settings / Downloader Views (PySide6 Rounded Modern UI):
-- First-launch Option A vs Option B vs Both engine selector & bootstrapper
-- Settings page to download the other option later at any time
+Setup Wizard & Settings / Downloader / Disk & AI API Views (PySide6 Rounded Modern UI):
+- First-launch Option A vs Option B vs Both engine selector & scenario guidance
+- Settings page: Hardware diagnostics, Disk space breakdown, Optional AI API config, and Option A/B downloader
 """
 
 import shutil
+import threading
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QButtonGroup,
+    QComboBox,
+    QFormLayout,
     QFrame,
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
+    QMessageBox,
+    QProgressBar,
     QRadioButton,
     QVBoxLayout,
 )
 
-from gui.backend import AppBackend, EnvStatus
+from gui.api_helper import DEFAULT_MODELS, test_api_connection
+from gui.backend import AppBackend, DiskUsageInfo, EnvStatus, format_bytes
 from gui.theme import MONO_FONT, Palette
 from gui.widgets import (
     AnimatedButton,
@@ -61,13 +68,33 @@ class WelcomeSetupView(SmoothScrollPage):
         h_lay.addLayout(h_top)
 
         intro = QLabel(
-            "Choose which handwriting engine to set up first. Everything required will be configured cleanly into "
-            "your local environment (.venv)—and you can download the other option anytime later in Settings."
+            "Pick the handwriting engine you want right now. The unused option stays tucked away out of sight "
+            "for a clean workspace—and you can always download or enable it later in Settings."
         )
         intro.setObjectName("MutedText")
         intro.setWordWrap(True)
         h_lay.addWidget(intro)
         lay.addWidget(hero)
+
+        # Scenario Comparison Banner
+        cmp_card = QFrame()
+        cmp_card.setObjectName("BannerCyan")
+        cl = QVBoxLayout(cmp_card)
+        cl.setContentsMargins(18, 13, 18, 13)
+        cl.setSpacing(5)
+        ct = QLabel("WHICH OPTION GIVES BETTER OUTPUT?")
+        ct.setStyleSheet(f"color: {Palette.CYAN}; font-weight: 700; font-size: 10pt; background: transparent;")
+        cl.addWidget(ct)
+        cb_txt = QLabel(
+            "• Want quick, sharp, reliable output right away (CPU or laptop)?  ->  Choose Option A. "
+            "One calibration sheet + optional custom letter/word variations gives super readable pages in ~seconds.\n"
+            "• Want organic whole-word generative flow and willing to train heavily?  ->  Choose Option B (GPU). "
+            "Requires many handwritten assignment pages and long GPU fine-tuning to outperform Option A; light training looks blurry."
+        )
+        cb_txt.setWordWrap(True)
+        cb_txt.setStyleSheet(f"color: {Palette.FOREGROUND}; line-height: 145%; background: transparent;")
+        cl.addWidget(cb_txt)
+        lay.addWidget(cmp_card)
 
         # Two Option Cards Side-by-Side
         opt_grid = QHBoxLayout()
@@ -94,18 +121,18 @@ class WelcomeSetupView(SmoothScrollPage):
         ca.addLayout(ca_top)
 
         desc_a = QLabel(
-            "• Uses 1 calibration photo (A-Z, a-z, 0-9 & symbols)\n"
-            "• Ultra-fast CPU rendering (~seconds per notebook page)\n"
-            "• Crisp real ink + cursive bridges + paper Multiply blend\n"
-            "• Generates handwritten Trees, Graphs, Tables & supports .docx\n"
-            "• Lightweight download (~180 MB packages, no large AI weights)"
+            "• Best for: Quick, crisp, high-legibility assignments on any PC\n"
+            "• Uses 1 two-page calibration sheet (79 glyphs + training sentences)\n"
+            "• Supports drawing/uploading custom variations for any letter or word\n"
+            "• Renders Trees, Graphs, Tables, Arrays & selectable pen ink colors\n"
+            "• Ultra-fast CPU rendering (~seconds/page) • ~180 MB download"
         )
         desc_a.setWordWrap(True)
         desc_a.setStyleSheet("line-height: 145%; background: transparent;")
         ca.addWidget(desc_a)
         ca.addStretch(1)
 
-        self.radio_a = QRadioButton("Select Option A (Fast, Lightweight)")
+        self.radio_a = QRadioButton("Select Option A (Best Quick, Crisp Output)")
         self.radio_a.setStyleSheet(f"color: {Palette.CYAN}; font-weight: 600;")
         self.opt_group.addButton(self.radio_a)
         ca.addWidget(self.radio_a)
@@ -121,7 +148,7 @@ class WelcomeSetupView(SmoothScrollPage):
         cb.setSpacing(10)
 
         cb_top = QHBoxLayout()
-        tb = QLabel("Option B: DiffusionPen AI (GPU)")
+        tb = QLabel("Option B: DiffusionPen AI (Heavy Training)")
         tb.setStyleSheet(f"color: {Palette.ORANGE}; font-size: 12pt; font-weight: 700; background: transparent;")
         cb_top.addWidget(tb)
         cb_top.addStretch(1)
@@ -130,11 +157,11 @@ class WelcomeSetupView(SmoothScrollPage):
         cb.addLayout(cb_top)
 
         desc_b = QLabel(
-            "• Uses 5-10 pages (~250-500 words) of handwriting PDFs/photos\n"
+            "• Best for: Users with NVIDIA GPUs who want to train heavily\n"
+            "• Needs 5–15+ pages (~250–800+ words) of handwritten PDFs/photos\n"
             "• Installs PyTorch + PaddleOCR + TrOCR + DiffusionPen\n"
-            "• Auto-crops & transcribes scanned handwritten pages\n"
-            "• Fine-tunes Style Encoder + Diffusion UNet checkpoints\n"
-            "• ~4.5+ GB weights + PyTorch (NVIDIA GPU recommended)"
+            "• Shines only after thorough multi-epoch fine-tuning (~150+ epochs)\n"
+            "• ~4.5+ GB weights + PyTorch (GPU strongly recommended)"
         )
         desc_b.setWordWrap(True)
         desc_b.setStyleSheet("line-height: 145%; background: transparent;")
@@ -203,11 +230,11 @@ class WelcomeSetupView(SmoothScrollPage):
         # Roadmap Card
         guide = CardFrame("How Your Workflow Proceeds After Setup", accent=Palette.GREEN)
         road = QLabel(
-            "1. Step 1 — Handwriting & PDFs: Guides you to write A-Z, a-z, 0-9 & symbols on paper (take 1 photo) "
-            "and upload any PDFs/photos containing your handwriting.\n"
-            "2. Step 2 — Blank Templates (Optional): Upload photos of your blank notebook pages, or generate clean digital ruled paper.\n"
-            "3. Step 3 — Render Assignment: Pick your .docx / .pdf / .txt / .md document and generate photorealistic handwritten pages.\n"
-            "4. Step 4 — Graphs & Tables: Preview and export graphs, trees, tables & arrays in your own handwriting."
+            "1. Step 1 — Handwriting & Calibration: Generate the 2-page Calibration PDF (79 boxes on Page 1 + "
+            "training sentences & paragraphs on Page 2), take 1 photo, and draw or upload custom variations for any letter or whole word.\n"
+            "2. Step 2 — Blank Templates: Add multiple Left and Right paper photos and choose Right->Left looping or custom page order.\n"
+            "3. Step 3 — Render Assignment: Pick a pen ink color, optionally auto-format messy text via AI API, and export handwritten PDF pages.\n"
+            "4. Step 4 — Graphs & Tables: Render hand-drawn Graphs, Tables, Trees & Arrays in matching pen ink."
         )
         road.setWordWrap(True)
         road.setStyleSheet(f"color: {Palette.YELLOW}; line-height: 145%; background: transparent;")
@@ -285,22 +312,31 @@ class WelcomeSetupView(SmoothScrollPage):
             if rc == 0:
                 self.status_lbl.setText(f"Option {opt} installed cleanly!")
                 self.status_lbl.setStyleSheet(f"color: {Palette.GREEN}; background: transparent;")
+                self.backend.refresh_disk_async(self.app.trigger_refresh_from_thread)
                 self.app.refresh_all_views()
                 self.app.show_view("collect")
             else:
-                self.status_lbl.setText(f"Setup exited ({rc}). Open logs below.")
+                self.status_lbl.setText(f"Setup exited ({rc}). Open Terminal logs below.")
                 self.status_lbl.setStyleSheet(f"color: {Palette.RED}; background: transparent;")
 
         self.app.run_background_task(f"Setup Option {opt}", job, done)
 
     def _on_continue(self):
         self.backend.config["setup_completed"] = True
+        self.backend.config["selected_option"] = self._selected_opt
+        if self._selected_opt == "BOTH":
+            self.backend.config["active_options"] = ["A", "B"]
+        else:
+            self.backend.config["active_options"] = [self._selected_opt]
         self.backend.save_config()
+        self.app.refresh_all_views()
         self.app.show_view("collect")
 
 
 class SettingsView(SmoothScrollPage):
-    """Settings view for adding/downloading Option A or B later and managing workspace folders."""
+    """Settings view for disk space breakdown, AI API setup, adding other engine later & workspace maintenance."""
+
+    _sig_api_test_done = Signal(bool, str)
 
     def __init__(self, backend: AppBackend, app_ctrl, parent=None):
         super().__init__(parent)
@@ -309,13 +345,14 @@ class SettingsView(SmoothScrollPage):
         self._torch_variant = self.backend.config.get("pytorch_variant", "cuda124")
         self._pkg_pills: dict[str, QLabel] = {}
         self._weight_pills: dict[str, QLabel] = {}
+        self._sig_api_test_done.connect(self._on_api_test_done)
         self._build_ui()
 
     def _build_ui(self):
         lay = self.page_layout
 
         hdr = QHBoxLayout()
-        t = QLabel("Settings & Option Downloader")
+        t = QLabel("Settings, Disk Usage & Engines")
         t.setObjectName("PageTitle")
         hdr.addWidget(t)
         hdr.addStretch(1)
@@ -323,7 +360,7 @@ class SettingsView(SmoothScrollPage):
         b_wiz.clicked.connect(lambda: self.app.show_view("setup"))
         hdr.addWidget(b_wiz)
         b_ref = AnimatedButton("Refresh Diagnostics", "secondary")
-        b_ref.clicked.connect(lambda: (self.backend.refresh_hardware_async(self.app.trigger_refresh_from_thread), self.app.refresh_all_views()))
+        b_ref.clicked.connect(self._refresh_all_diagnostics)
         hdr.addWidget(b_ref)
         lay.addLayout(hdr)
 
@@ -335,10 +372,115 @@ class SettingsView(SmoothScrollPage):
         self.env_card.body_layout.addWidget(self.env_lbl)
         lay.addWidget(self.env_card)
 
+        # Disk Usage Breakdown Card
+        self.disk_card = CardFrame(
+            "Disk Space Consumed by Each Method",
+            "Exact local storage footprint across Option A, Option B (PyTorch + HuggingFace cache), and templates/outputs.",
+            accent=Palette.YELLOW,
+            badge_text="MEASURING",
+            badge_tone="muted",
+        )
+        dgrid = QGridLayout()
+        dgrid.setSpacing(8)
+        self.disk_a_lbl = self._make_stat_tile("Option A Engine", "Calculating...", Palette.CYAN)
+        self.disk_b_lbl = self._make_stat_tile("Option B AI Engine + Weights", "Calculating...", Palette.ORANGE)
+        self.disk_tpl_lbl = self._make_stat_tile("Templates & Rendered PDFs", "Calculating...", Palette.GREEN)
+        self.disk_tot_lbl = self._make_stat_tile("Total Footprint", "Calculating...", Palette.PURPLE)
+        dgrid.addWidget(self.disk_a_lbl[0], 0, 0)
+        dgrid.addWidget(self.disk_b_lbl[0], 0, 1)
+        dgrid.addWidget(self.disk_tpl_lbl[0], 1, 0)
+        dgrid.addWidget(self.disk_tot_lbl[0], 1, 1)
+        self.disk_card.body_layout.addLayout(dgrid)
+
+        self.disk_ratio_bar = QProgressBar()
+        self.disk_ratio_bar.setRange(0, 100)
+        self.disk_ratio_bar.setValue(0)
+        self.disk_ratio_bar.setTextVisible(True)
+        self.disk_ratio_bar.setFormat("Option A vs Option B share...")
+        self.disk_ratio_bar.setFixedHeight(18)
+        self.disk_ratio_bar.setStyleSheet(
+            f"QProgressBar {{ background-color: {Palette.SIDEBAR}; border: 1px solid {Palette.BORDER}; border-radius: 9px; "
+            f"color: {Palette.FOREGROUND}; font-size: 8.5pt; text-align: center; }}"
+            f"QProgressBar::chunk {{ background-color: {Palette.ORANGE}; border-radius: 8px; }}"
+        )
+        self.disk_card.body_layout.addWidget(self.disk_ratio_bar)
+
+        d_row = QHBoxLayout()
+        d_recalc = AnimatedButton("Recalculate Disk Usage", "outline_cyan", compact=True)
+        d_recalc.clicked.connect(lambda: self.backend.refresh_disk_async(self.app.trigger_refresh_from_thread))
+        d_row.addWidget(d_recalc)
+        d_row.addStretch(1)
+        self.disk_card.body_layout.addLayout(d_row)
+        lay.addWidget(self.disk_card)
+
+        # Optional AI API Integration Card
+        cfg = self.backend.config
+        self.api_card = CardFrame(
+            "Optional AI API Integration",
+            "Connect Gemini, OpenAI, or Ollama to clean raw notes into structured [GRAPH] / [TABLE] docs or transcribe diagram photos.",
+            accent=Palette.PURPLE,
+            badge_text="OPTIONAL",
+            badge_tone="muted",
+        )
+        api_form = QFormLayout()
+        api_form.setSpacing(8)
+
+        self.api_provider_cb = QComboBox()
+        self.api_provider_cb.addItem("None (Fully Offline)", "")
+        self.api_provider_cb.addItem("Google Gemini API", "gemini")
+        self.api_provider_cb.addItem("OpenAI / Compatible API", "openai")
+        self.api_provider_cb.addItem("Ollama (Local HTTP)", "ollama")
+        p_idx = self.api_provider_cb.findData(cfg.get("api_provider", ""))
+        if p_idx >= 0:
+            self.api_provider_cb.setCurrentIndex(p_idx)
+        self.api_provider_cb.currentIndexChanged.connect(self._on_provider_changed)
+
+        key_row = QHBoxLayout()
+        key_row.setSpacing(6)
+        self.api_key_e = QLineEdit(cfg.get("api_key", ""))
+        self.api_key_e.setEchoMode(QLineEdit.EchoMode.Password)
+        self.api_key_e.setPlaceholderText("Paste API key (stored locally in gui_config.json)...")
+        self.api_eye_btn = AnimatedButton("Show", "ghost", compact=True)
+        self.api_eye_btn.clicked.connect(self._toggle_key_visibility)
+        key_row.addWidget(self.api_key_e, 1)
+        key_row.addWidget(self.api_eye_btn)
+
+        self.api_model_e = QLineEdit(cfg.get("api_model", ""))
+        self.api_model_e.setPlaceholderText("e.g. gemini-2.5-flash, gpt-4o-mini, llama3.2")
+
+        self.api_base_e = QLineEdit(cfg.get("api_base_url", ""))
+        self.api_base_e.setPlaceholderText("Optional custom endpoint (e.g. http://localhost:11434)")
+
+        api_form.addRow("AI Provider:", self.api_provider_cb)
+        api_form.addRow("API Key:", key_row)
+        api_form.addRow("Model Name:", self.api_model_e)
+        api_form.addRow("Base URL (Optional):", self.api_base_e)
+        self.api_card.body_layout.addLayout(api_form)
+
+        api_btns = QHBoxLayout()
+        api_btns.setSpacing(8)
+        b_save_api = AnimatedButton("Save API Settings", "primary")
+        b_save_api.clicked.connect(self._save_api_settings)
+        self.api_test_btn = AnimatedButton("Test Connection", "outline_cyan")
+        self.api_test_btn.clicked.connect(self._test_api_settings)
+        b_clr_api = AnimatedButton("Clear Key", "secondary")
+        b_clr_api.clicked.connect(self._clear_api_settings)
+        api_btns.addWidget(b_save_api)
+        api_btns.addWidget(self.api_test_btn)
+        api_btns.addWidget(b_clr_api)
+        api_btns.addStretch(1)
+        self.api_card.body_layout.addLayout(api_btns)
+
+        self.api_status_lbl = QLabel("")
+        self.api_status_lbl.setStyleSheet(f"color: {Palette.MUTED_TEXT}; font-size: 9pt; background: transparent;")
+        self.api_status_lbl.setWordWrap(True)
+        self.api_card.body_layout.addWidget(self.api_status_lbl)
+        lay.addWidget(self.api_card)
+
         # Option A card
         self.opt_a_card = CardFrame(
-            "Option A: Personal Glyph Engine Packages (~180 MB)",
-            "Lightweight CPU libraries required by calibration sheet extraction, notebook rendering, and DSA diagrams.",
+            "Option A: Personal Glyph Engine (~180 MB)",
+            "Lightweight CPU libraries required for calibration sheet extraction, notebook rendering, and Graphs & Tables.",
             accent=Palette.CYAN,
             badge_text="...",
         )
@@ -353,15 +495,19 @@ class SettingsView(SmoothScrollPage):
             grid_a.addWidget(pill, i // 4, i % 4)
             self._pkg_pills[f"A:{pkg}"] = pill
         self.opt_a_card.body_layout.addLayout(grid_a)
-        btn_a = AnimatedButton("Download / Verify Option A Packages", "cyan")
+
+        row_a = QHBoxLayout()
+        btn_a = AnimatedButton("Download & Enable Option A", "cyan")
         btn_a.clicked.connect(lambda: self._run_install("A", packages=True, weights=False))
-        self.opt_a_card.body_layout.addWidget(btn_a, 0, Qt.AlignmentFlag.AlignLeft)
+        row_a.addWidget(btn_a)
+        row_a.addStretch(1)
+        self.opt_a_card.body_layout.addLayout(row_a)
         lay.addWidget(self.opt_a_card)
 
         # Option B card
         self.opt_b_card = CardFrame(
-            "Option B: DiffusionPen + TrOCR + PaddleOCR (~5+ GB)",
-            "Download or upgrade Option B anytime later: PyTorch, PaddleOCR detector, TrOCR transcription, and pretrained checkpoints.",
+            "Option B: DiffusionPen AI + TrOCR + PaddleOCR (~5+ GB)",
+            "Download or enable Option B anytime later: PyTorch, PaddleOCR detector, TrOCR transcription, and DiffusionPen checkpoints.",
             accent=Palette.ORANGE,
             badge_text="...",
         )
@@ -419,7 +565,7 @@ class SettingsView(SmoothScrollPage):
 
         row_b = QHBoxLayout()
         row_b.setSpacing(8)
-        b_full = AnimatedButton("Download Full Option B (Packages + Weights)", "orange")
+        b_full = AnimatedButton("Download & Enable Full Option B", "orange")
         b_full.clicked.connect(lambda: self._run_install("B", packages=True, weights=True))
         b_pkgs = AnimatedButton("Install Option B Packages Only", "secondary")
         b_pkgs.clicked.connect(lambda: self._run_install("B", packages=True, weights=False))
@@ -462,6 +608,95 @@ class SettingsView(SmoothScrollPage):
         lay.addWidget(f_card)
         lay.addStretch(1)
 
+    def _make_stat_tile(self, heading: str, value: str, accent: str) -> tuple[QFrame, QLabel, QLabel]:
+        box = QFrame()
+        box.setObjectName("SubPanel")
+        bl = QVBoxLayout(box)
+        bl.setContentsMargins(12, 9, 12, 9)
+        bl.setSpacing(2)
+        h = QLabel(heading)
+        h.setStyleSheet(f"color: {Palette.MUTED_TEXT}; font-size: 8.5pt; font-weight: 600; background: transparent;")
+        v = QLabel(value)
+        v.setStyleSheet(f"color: {accent}; font-family: '{MONO_FONT}', monospace; font-size: 10.5pt; font-weight: 700; background: transparent;")
+        sub = QLabel("")
+        sub.setStyleSheet(f"color: {Palette.MUTED_TEXT}; font-family: '{MONO_FONT}', monospace; font-size: 8pt; background: transparent;")
+        bl.addWidget(h)
+        bl.addWidget(v)
+        bl.addWidget(sub)
+        return box, v, sub
+
+    def _refresh_all_diagnostics(self):
+        self.backend.refresh_hardware_async(self.app.trigger_refresh_from_thread)
+        self.backend.refresh_disk_async(self.app.trigger_refresh_from_thread)
+        self.app.refresh_all_views()
+
+    def _on_provider_changed(self):
+        prov = str(self.api_provider_cb.currentData() or "")
+        if prov and not self.api_model_e.text().strip():
+            self.api_model_e.setText(DEFAULT_MODELS.get(prov, ""))
+        elif prov and self.api_model_e.text().strip() in DEFAULT_MODELS.values():
+            self.api_model_e.setText(DEFAULT_MODELS.get(prov, ""))
+
+    def _toggle_key_visibility(self):
+        hidden = self.api_key_e.echoMode() == QLineEdit.EchoMode.Password
+        self.api_key_e.setEchoMode(QLineEdit.EchoMode.Normal if hidden else QLineEdit.EchoMode.Password)
+        self.api_eye_btn.setText("Hide" if hidden else "Show")
+
+    def _save_api_settings(self):
+        prov = str(self.api_provider_cb.currentData() or "")
+        key = self.api_key_e.text().strip()
+        model = self.api_model_e.text().strip() or DEFAULT_MODELS.get(prov, "")
+        base = self.api_base_e.text().strip()
+        self.backend.config.update({
+            "api_provider": prov,
+            "api_key": key,
+            "api_model": model,
+            "api_base_url": base,
+        })
+        self.backend.save_config()
+        if prov:
+            self.api_status_lbl.setText(f"Saved {prov} ({model}) locally.")
+            self.api_status_lbl.setStyleSheet(f"color: {Palette.GREEN}; font-size: 9pt; background: transparent;")
+        else:
+            self.api_status_lbl.setText("Offline mode selected (no API key active).")
+            self.api_status_lbl.setStyleSheet(f"color: {Palette.MUTED_TEXT}; font-size: 9pt; background: transparent;")
+        self.app.refresh_all_views()
+
+    def _clear_api_settings(self):
+        self.api_provider_cb.setCurrentIndex(0)
+        self.api_key_e.clear()
+        self.api_model_e.clear()
+        self.api_base_e.clear()
+        self._save_api_settings()
+
+    def _test_api_settings(self):
+        self._save_api_settings()
+        prov = str(self.api_provider_cb.currentData() or "")
+        if not prov:
+            QMessageBox.information(self, "Offline Mode", "Select Gemini, OpenAI, or Ollama first to test an API connection.")
+            return
+        key = self.api_key_e.text().strip()
+        model = self.api_model_e.text().strip() or DEFAULT_MODELS.get(prov, "")
+        base = self.api_base_e.text().strip()
+
+        self.api_test_btn.setEnabled(False)
+        self.api_status_lbl.setText("Testing API connection...")
+        self.api_status_lbl.setStyleSheet(f"color: {Palette.YELLOW}; font-size: 9pt; background: transparent;")
+
+        def worker():
+            ok, msg = test_api_connection(prov, key, model, base)
+            self._sig_api_test_done.emit(ok, msg)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_api_test_done(self, ok: bool, msg: str):
+        self.api_test_btn.setEnabled(True)
+        col = Palette.GREEN if ok else Palette.RED
+        self.api_status_lbl.setText(msg)
+        self.api_status_lbl.setStyleSheet(f"color: {col}; font-size: 9pt; background: transparent;")
+        if self.api_card.badge:
+            self.api_card.badge.update_badge("CONNECTED" if ok else "ERROR", "green" if ok else "red")
+
     def _run_install(self, opt: str, packages: bool, weights: bool):
         variant = self._torch_variant
 
@@ -474,14 +709,48 @@ class SettingsView(SmoothScrollPage):
                 log=log,
             )
 
-        self.app.run_background_task(f"Settings Install Option {opt}", job, lambda _rc: self.app.refresh_all_views())
+        def done(_rc):
+            self.backend.refresh_disk_async(self.app.trigger_refresh_from_thread)
+            self.app.refresh_all_views()
+
+        self.app.run_background_task(f"Settings Install Option {opt}", job, done)
 
     def _clear_tools(self):
         tools_dir = self.backend.cache_dir / "tools"
         if tools_dir.exists():
             shutil.rmtree(tools_dir, ignore_errors=True)
             self.app.append_log(f"[Cleanup] Removed cached bootstrap tools in {tools_dir}")
+        self.backend.refresh_disk_async(self.app.trigger_refresh_from_thread)
         self.app.refresh_all_views()
+
+    def _update_disk_ui(self, d: DiskUsageInfo):
+        self.disk_a_lbl[1].setText(format_bytes(d.option_a_total))
+        self.disk_a_lbl[2].setText(f"Pkgs {format_bytes(d.option_a_pkgs_bytes)} + Glyphs {format_bytes(d.option_a_data_bytes)}")
+
+        self.disk_b_lbl[1].setText(format_bytes(d.option_b_total))
+        self.disk_b_lbl[2].setText(
+            f"DL {format_bytes(d.option_b_pkgs_bytes)} + Models {format_bytes(d.option_b_weights_bytes)} + Data {format_bytes(d.option_b_data_bytes)}"
+        )
+
+        self.disk_tpl_lbl[1].setText(format_bytes(d.templates_outputs_bytes))
+        self.disk_tpl_lbl[2].setText("blank_templates + input_pdfs + output_pages")
+
+        self.disk_tot_lbl[1].setText(format_bytes(d.total))
+        self.disk_tot_lbl[2].setText("Combined local disk space")
+
+        engines_sum = d.option_a_total + d.option_b_total
+        if engines_sum > 0:
+            pct_b = int(round(100.0 * d.option_b_total / engines_sum))
+            self.disk_ratio_bar.setValue(pct_b)
+            self.disk_ratio_bar.setFormat(
+                f"Option A: {format_bytes(d.option_a_total)}  |  Option B: {format_bytes(d.option_b_total)} ({pct_b}% of engines)"
+            )
+        else:
+            self.disk_ratio_bar.setValue(0)
+            self.disk_ratio_bar.setFormat("No local engine packages installed yet")
+
+        if self.disk_card.badge:
+            self.disk_card.badge.update_badge(format_bytes(d.total), "yellow" if d.total > 0 else "muted")
 
     def refresh_status(self, env: EnvStatus):
         venv_s = str(env.venv_python) if env.venv_python else "Not created yet (auto-creates on setup)"
@@ -497,6 +766,15 @@ class SettingsView(SmoothScrollPage):
                 "CUDA ACTIVE" if env.torch_cuda_ready else ("GPU PRESENT" if env.has_nvidia_gpu else "CPU MODE"),
                 "green" if env.torch_cuda_ready else "cyan",
             )
+
+        self._update_disk_ui(self.backend._cached_disk)
+
+        prov = self.backend.config.get("api_provider", "")
+        if self.api_card.badge:
+            if prov and (self.backend.config.get("api_key", "") or prov == "ollama"):
+                self.api_card.badge.update_badge(f"API: {prov.upper()}", "purple")
+            else:
+                self.api_card.badge.update_badge("OPTIONAL", "muted")
 
         for pkg, ok in env.option_a_modules.items():
             pill = self._pkg_pills.get(f"A:{pkg}")
@@ -541,4 +819,4 @@ class SettingsView(SmoothScrollPage):
             elif env.option_b_packages_ready:
                 self.opt_b_card.badge.update_badge("NEEDS WEIGHTS", "yellow")
             else:
-                self.opt_b_card.badge.update_badge("NOT INSTALLED", "orange")
+                self.opt_b_card.badge.update_badge("ADD OPTION B", "orange")

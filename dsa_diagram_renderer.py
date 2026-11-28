@@ -49,9 +49,11 @@ try:
     render_mod = importlib.import_module("3_render_on_template")
     AuthenticHandwritingEngine = render_mod.AuthenticHandwritingEngine
     blend_ink_onto_page = render_mod.blend_ink_onto_page
+    parse_pen_color = render_mod.parse_pen_color
 except Exception as e:
     AuthenticHandwritingEngine = None
     blend_ink_onto_page = None
+    parse_pen_color = lambda s: None
 
 # Authentic Royal Blue Ballpoint Ink RGB
 BLUE_INK_RGB = (32, 75, 215)
@@ -356,12 +358,14 @@ def render_binary_tree(
     engine: Any = None,
     node_radius: float = 36.0,
     level_h: float = 110.0,
-    font_cap_h: int = 34
+    font_cap_h: int = 34,
+    ink_rgb: Optional[Tuple[int, int, int]] = None
 ) -> Image.Image:
     """
     Renders an authentic hand-drawn binary tree with ballpoint circles, connecting edges,
     and centered handwritten values.
     """
+    ink = ink_rgb or getattr(engine, "active_ink_rgb", BLUE_INK_RGB)
     root = parse_tree_spec(root_data)
     if root is None:
         raise ValueError("Invalid tree specification provided.")
@@ -371,7 +375,6 @@ def render_binary_tree(
     stroke_t = max(2, int(round(font_cap_h / 16.0)))
     sag_scale = max(1.0, font_cap_h / 34.0)
 
-    # 1. Draw Edges first (so circle perimeters sit neatly over edge starts)
     def draw_edges(node: TreeNode):
         if node is None:
             return
@@ -387,23 +390,21 @@ def render_binary_tree(
                 p_start = (node.x + ux * node_radius, node.y + uy * node_radius)
                 p_end = (child.x - ux * node_radius, child.y - uy * node_radius)
                 sag = random.uniform(-1.5, 1.5) * sag_scale
-                draw_handwritten_stroke(canvas, p_start, p_end, sag=sag, thickness=stroke_t)
+                draw_handwritten_stroke(canvas, p_start, p_end, ink_rgb=ink, sag=sag, thickness=stroke_t)
             draw_edges(child)
 
     draw_edges(root)
 
-    # 2. Draw Nodes (hand-drawn circles with organic wobble and closure overlap)
     def draw_nodes(node: TreeNode):
         if node is None:
             return
-        draw_handwritten_circle(canvas, node.x, node.y, node_radius, base_thickness=stroke_t)
+        draw_handwritten_circle(canvas, node.x, node.y, node_radius, ink_rgb=ink, base_thickness=stroke_t)
         if engine:
             render_centered_label(canvas, engine, node.val, int(node.x), int(node.y), cap_h=font_cap_h)
         draw_nodes(node.left)
         draw_nodes(node.right)
 
     draw_nodes(root)
-
     return Image.fromarray(canvas, mode="RGBA")
 
 
@@ -419,12 +420,14 @@ def render_graph(
     node_radius: float = 38.0,
     width: int = 700,
     height: int = 500,
-    font_cap_h: int = 34
+    font_cap_h: int = 34,
+    ink_rgb: Optional[Tuple[int, int, int]] = None
 ) -> Image.Image:
     """
     Renders an authentic hand-drawn graph (directed or undirected) with nodes,
     connection strokes, arrowheads, and optional edge weights.
     """
+    ink = ink_rgb or getattr(engine, "active_ink_rgb", BLUE_INK_RGB)
     node_coords: Dict[str, Tuple[float, float]] = {}
     if isinstance(nodes, dict):
         node_coords = {k: (float(v[0]), float(v[1])) for k, v in nodes.items()}
@@ -469,10 +472,10 @@ def render_graph(
         end_pt = (p_v[0] - ux * node_radius, p_v[1] - uy * node_radius)
 
         sag = random.uniform(-2.0, 2.0) * scale_g
-        draw_handwritten_stroke(canvas, start_pt, end_pt, sag=sag, thickness=stroke_t)
+        draw_handwritten_stroke(canvas, start_pt, end_pt, ink_rgb=ink, sag=sag, thickness=stroke_t)
 
         if directed:
-            draw_handwritten_arrowhead(canvas, end_pt, angle, arrow_len=16.0 * scale_g, thickness=stroke_t)
+            draw_handwritten_arrowhead(canvas, end_pt, angle, ink_rgb=ink, arrow_len=16.0 * scale_g, thickness=stroke_t)
 
         if weight is not None and engine is not None:
             mid_x = (start_pt[0] + end_pt[0]) / 2.0
@@ -483,7 +486,7 @@ def render_graph(
 
     # 3. Draw Nodes and Labels
     for name, (nx, ny) in node_coords.items():
-        draw_handwritten_circle(canvas, nx, ny, node_radius, base_thickness=stroke_t)
+        draw_handwritten_circle(canvas, nx, ny, node_radius, ink_rgb=ink, base_thickness=stroke_t)
         if engine:
             render_centered_label(canvas, engine, name, int(nx), int(ny), cap_h=font_cap_h)
 
@@ -502,11 +505,13 @@ def render_table(
     row_height: int = 58,
     font_cap_h: int = 32,
     pad_x: int = 40,
-    pad_y: int = 30
+    pad_y: int = 30,
+    ink_rgb: Optional[Tuple[int, int, int]] = None
 ) -> Image.Image:
     """
     Renders an authentic student hand-drawn table (e.g. DP matrix, Dijkstra distance table).
     """
+    ink = ink_rgb or getattr(engine, "active_ink_rgb", BLUE_INK_RGB)
     num_cols = len(headers)
     if num_cols == 0:
         raise ValueError("Table must have at least one header column.")
@@ -552,7 +557,7 @@ def render_table(
         p1 = (col_xs[0] - overshoot_l, y + random.uniform(-0.5, 0.5))
         p2 = (col_xs[-1] + overshoot_r, y + random.uniform(-0.5, 0.5))
         sag = random.uniform(-1.0, 1.0) * scale_t
-        draw_handwritten_stroke(canvas, p1, p2, sag=sag, thickness=stroke_t)
+        draw_handwritten_stroke(canvas, p1, p2, ink_rgb=ink, sag=sag, thickness=stroke_t)
 
     # Draw Vertical Lines with organic top/bottom overshoot
     for x in col_xs:
@@ -561,7 +566,7 @@ def render_table(
         p1 = (x + random.uniform(-0.5, 0.5), row_ys[0] - overshoot_t)
         p2 = (x + random.uniform(-0.5, 0.5), row_ys[-1] + overshoot_b)
         sag = random.uniform(-1.0, 1.0) * scale_t
-        draw_handwritten_stroke(canvas, p1, p2, sag=sag, thickness=stroke_t)
+        draw_handwritten_stroke(canvas, p1, p2, ink_rgb=ink, sag=sag, thickness=stroke_t)
 
     # Render Header Text
     for col_idx, h_text in enumerate(headers):
@@ -590,7 +595,8 @@ def render_1d_array(
     engine: Any = None,
     box_size: int = 70,
     font_cap_h: int = 34,
-    array_name: str = "A"
+    array_name: str = "A",
+    ink_rgb: Optional[Tuple[int, int, int]] = None
 ) -> Image.Image:
     """
     Renders an authentic hand-drawn 1D array box layout with array index numbers
@@ -600,7 +606,7 @@ def render_1d_array(
     headers = [str(i) for i in range(n)]
     rows = [[str(x) for x in elements]]
     col_widths = [box_size] * n
-    return render_table(headers, rows, engine=engine, col_widths=col_widths, row_height=box_size, font_cap_h=font_cap_h)
+    return render_table(headers, rows, engine=engine, col_widths=col_widths, row_height=box_size, font_cap_h=font_cap_h, ink_rgb=ink_rgb)
 
 
 def render_diagram_from_spec(
@@ -609,10 +615,11 @@ def render_diagram_from_spec(
     engine: Any = None,
     max_width: int = 3000,
     line_spacing: int = 180,
-    target_cap_h: int = 95
+    target_cap_h: int = 95,
+    pen_color: str = "original"
 ) -> Optional[Image.Image]:
     """
-    Parses and renders a DSA diagram ('tree', 'graph', 'table', 'array') directly at notebook
+    Parses and renders a graph, tree, table, or 1D array directly at notebook
     resolution, scaling proportionally if wider than max_width.
     """
     import ast
@@ -620,13 +627,14 @@ def render_diagram_from_spec(
 
     cap_h = max(28, int(target_cap_h * 0.85))
     kind_l = kind.lower().strip()
+    ink = parse_pen_color(pen_color) if pen_color and pen_color != "original" else getattr(engine, "active_ink_rgb", BLUE_INK_RGB)
     img = None
 
     if kind_l == "tree":
         data = ast.literal_eval(spec) if isinstance(spec, str) else spec
         node_r = max(42.0, cap_h * 1.15)
         lvl_h = max(115.0, line_spacing * 1.50)
-        img = render_binary_tree(data, engine=engine, node_radius=node_r, level_h=lvl_h, font_cap_h=cap_h)
+        img = render_binary_tree(data, engine=engine, node_radius=node_r, level_h=lvl_h, font_cap_h=cap_h, ink_rgb=ink)
 
     elif kind_l == "graph":
         if isinstance(spec, dict):
@@ -654,7 +662,7 @@ def render_diagram_from_spec(
         node_r = max(42.0, cap_h * 1.15)
         g_w = max(650, min(max_width, int(line_spacing * 7.5)))
         g_h = max(480, int(line_spacing * 5.2))
-        img = render_graph(nodes, edges, directed=directed, engine=engine, node_radius=node_r, width=g_w, height=g_h, font_cap_h=cap_h)
+        img = render_graph(nodes, edges, directed=directed, engine=engine, node_radius=node_r, width=g_w, height=g_h, font_cap_h=cap_h, ink_rgb=ink)
 
     elif kind_l == "table":
         if isinstance(spec, dict):
@@ -677,7 +685,7 @@ def render_diagram_from_spec(
             rows = parsed_rows[1:]
         row_h = max(54, int(line_spacing * 0.92))
         img = render_table(headers, rows, engine=engine, row_height=row_h, font_cap_h=cap_h,
-                           pad_x=max(30, cap_h // 2), pad_y=max(24, cap_h // 3))
+                           pad_x=max(30, cap_h // 2), pad_y=max(24, cap_h // 3), ink_rgb=ink)
 
     elif kind_l == "array":
         if isinstance(spec, str):
@@ -689,7 +697,7 @@ def render_diagram_from_spec(
         else:
             elems = list(spec)
         box_sz = max(66, int(line_spacing * 0.90))
-        img = render_1d_array(elems, engine=engine, box_size=box_sz, font_cap_h=cap_h)
+        img = render_1d_array(elems, engine=engine, box_size=box_sz, font_cap_h=cap_h, ink_rgb=ink)
 
     if img is not None and max_width > 0 and img.width > max_width:
         scale = max_width / float(img.width)
@@ -743,11 +751,12 @@ def main():
                         help="Optional template image to blend diagram onto (e.g. data/blank_templates/right_page.jpg)")
     parser.add_argument("--x", type=int, default=1100, help="Paste X coordinate on template")
     parser.add_argument("--y", type=int, default=1200, help="Paste Y coordinate on template")
+    parser.add_argument("--pen_color", type=str, default="original", help="Ink color preset or #RRGGBB hex")
     args = parser.parse_args()
 
     engine = None
     if AuthenticHandwritingEngine is not None and GLYPH_DIR.exists():
-        engine = AuthenticHandwritingEngine(glyph_base_dir=GLYPH_DIR, r_mode="mix")
+        engine = AuthenticHandwritingEngine(glyph_base_dir=GLYPH_DIR, r_mode="mix", pen_color=args.pen_color)
         total_classes = len(engine.upper_glyphs) + len(engine.lower_glyphs) + len(engine.digit_glyphs) + len(engine.symbol_glyphs)
         print(f"[DSA Renderer] Authentic handwriting engine loaded with {total_classes} glyph classes.")
     else:

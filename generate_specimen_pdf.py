@@ -13,7 +13,7 @@ import matplotlib.patches as patches
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
-OUTPUT_PDF = SCRIPT_DIR / "output_pages" / "DSA_Handwriting_Specimen_Guide.pdf"
+OUTPUT_PDF = SCRIPT_DIR / "output_pages" / "Handwriting_Visual_Guide.pdf"
 OUTPUT_PDF.parent.mkdir(parents=True, exist_ok=True)
 
 
@@ -31,7 +31,7 @@ def draw_page_1(fig):
     ax.add_patch(patches.Rectangle((5, 126.4), 90, 10, fill=True, facecolor="#1E3A8A"))
     ax.text(50, 132.5, "HANDWRITING & DIAGRAM TRAINING SPECIMEN", color="white",
             fontsize=15, fontweight="bold", ha="center", va="center", family="sans-serif")
-    ax.text(50, 128.5, "Data Structures & Algorithms - Visual Copy Reference Sheet (Page 1 of 2)", color="#BFDBFE",
+    ax.text(50, 128.5, "Graphs, Trees & Tables - Visual Copy Reference Sheet (Page 1 of 2)", color="#BFDBFE",
             fontsize=9.5, ha="center", va="center", family="sans-serif")
 
     # Instruction Note Box
@@ -48,7 +48,7 @@ def draw_page_1(fig):
 
     text_box_y = y_sec1 - 22
     ax.add_patch(patches.Rectangle((8, text_box_y), 84, 20, fill=True, facecolor="#F8FAFC", edgecolor="#CBD5E1", linewidth=1.0))
-    ax.text(10, text_box_y + 17.5, "Data Structures & Algorithms - Assignment 03", color="#0F172A", fontsize=9.5, fontweight="bold", family="sans-serif")
+    ax.text(10, text_box_y + 17.5, "Graphs, Trees & Complexity - Assignment Notes", color="#0F172A", fontsize=9.5, fontweight="bold", family="sans-serif")
     ax.text(10, text_box_y + 14.0, "Name: [Your Name]       Roll No: [Your Enrollment]       Section: [Class / Section]", color="#334155", fontsize=8.5, family="sans-serif")
     ax.plot([10, 90], [text_box_y + 12.2, text_box_y + 12.2], color="#E2E8F0", linewidth=0.8)
 

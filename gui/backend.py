@@ -1,28 +1,33 @@
 """
 Fast, non-blocking backend orchestration for Handwriting Automator:
-- Millisecond filesystem package probing (zero synchronous `import torch` freeze)
-- Cached hardware GPU detection updated asynchronously in background
-- Workspace resolution (source Python & compiled HandwritingAutomator.exe)
-- Automated uv / venv bootstrapping & Option A / Option B installation
-- Safe streaming subprocess task runner with tree cancellation
+- Millisecond filesystem package probing
+- Async hardware & PyTorch CUDA inspection + disk usage breakdown (Option A vs B vs Templates)
+- Cross-platform Windows & universal Linux (x86_64 / aarch64) uv / venv bootstrapping
+- Single-option visibility mode tracking (hide uninstalled option until downloaded)
+- Custom character & whole-word handwriting variation management
+- Multi-template non-overwriting importer and page sequence helpers
 """
 
 import io
 import json
 import os
+import platform
 import random
 import shutil
 import subprocess
 import sys
+import tarfile
 import threading
 import urllib.request
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, List, Optional, Tuple
 
 REPO_ARCHIVE_URL = "https://github.com/QZainSami/handwriting-automator/archive/refs/heads/main.zip"
 UV_WIN64_ZIP_URL = "https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-pc-windows-msvc.zip"
+UV_LINUX_X64_TAR_URL = "https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-unknown-linux-gnu.tar.gz"
+UV_LINUX_ARM_TAR_URL = "https://github.com/astral-sh/uv/releases/latest/download/uv-aarch64-unknown-linux-gnu.tar.gz"
 
 OPTION_A_IMPORTS = {
     "opencv-python": "cv2",
@@ -46,6 +51,20 @@ OPTION_B_IMPORTS = {
     "timm": "timm",
 }
 
+OPTION_A_SITE_PREFIXES = (
+    "cv2", "opencv", "numpy", "scipy", "fitz", "pymupdf", "matplotlib",
+    "mpl_toolkits", "pil", "pillow", "tqdm", "pyside6", "shiboken6",
+    "kiwisolver", "contourpy", "cycler", "fonttools", "pyparsing", "packaging",
+)
+
+OPTION_B_SITE_PREFIXES = (
+    "torch", "torchvision", "nvidia", "triton", "paddle", "paddleocr", "paddlex",
+    "diffusers", "transformers", "accelerate", "huggingface_hub", "hf_xet",
+    "safetensors", "tokenizers", "timm", "onnxruntime", "wandb", "einops",
+    "modelscope", "aistudio", "rapid", "shapely", "pyclipper", "lmdb", "imgaug",
+    "skimage", "scikit_image",
+)
+
 VALID_IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".tiff", ".webp"}
 VALID_DOC_EXTS = {".pdf", ".docx", ".txt", ".md"}
 
@@ -54,6 +73,13 @@ def resolve_workspace_root() -> Path:
     """Resolve the handwriting-automator workspace root directory."""
     if getattr(sys, "frozen", False):
         exe_dir = Path(sys.executable).resolve().parent
+        # On Linux AppImage, APPIMAGE env points to the actual file location!
+        appimage = os.environ.get("APPIMAGE")
+        if appimage:
+            ai_dir = Path(appimage).resolve().parent
+            if (ai_dir / "3_render_on_template.py").exists():
+                return ai_dir
+            return ai_dir
         if (exe_dir / "3_render_on_template.py").exists():
             return exe_dir
         if (exe_dir.parent / "3_render_on_template.py").exists():
@@ -69,7 +95,6 @@ def _no_window_flags() -> int:
 
 
 def _site_packages_dir(python_exe: Path) -> Optional[Path]:
-    """Locate site-packages directly from a Python binary path without spawning Python."""
     root = python_exe.parent.parent if python_exe.parent.name in ("Scripts", "bin") else python_exe.parent
     win_sp = root / "Lib" / "site-packages"
     if win_sp.exists():
@@ -82,8 +107,38 @@ def _site_packages_dir(python_exe: Path) -> Optional[Path]:
     return None
 
 
+def _dir_size_bytes(path: Path) -> int:
+    if not path.exists():
+        return 0
+    if path.is_file():
+        try:
+            return path.stat().st_size
+        except Exception:
+            return 0
+    total = 0
+    try:
+        for root, _, files in os.walk(path):
+            for fn in files:
+                try:
+                    total += (Path(root) / fn).stat().st_size
+                except Exception:
+                    pass
+    except Exception:
+        pass
+    return total
+
+
+def format_bytes(n: int) -> str:
+    if n < 1024:
+        return f"{n} B"
+    if n < 1024 ** 2:
+        return f"{n / 1024:.1f} KB"
+    if n < 1024 ** 3:
+        return f"{n / (1024 ** 2):.1f} MB"
+    return f"{n / (1024 ** 3):.2f} GB"
+
+
 def _fast_check_modules(python_exe: Optional[Path], pkg_to_mod: Dict[str, str]) -> Dict[str, bool]:
-    """Check installed modules in ~2ms using site-packages inspection instead of spawning subprocess."""
     if not python_exe or not python_exe.exists():
         return {k: False for k in pkg_to_mod}
 
@@ -112,6 +167,28 @@ def _fast_check_modules(python_exe: Optional[Path], pkg_to_mod: Dict[str, str]) 
 
 
 @dataclass
+class DiskUsageInfo:
+    option_a_pkgs_bytes: int = 0
+    option_a_data_bytes: int = 0
+    option_b_pkgs_bytes: int = 0
+    option_b_weights_bytes: int = 0
+    option_b_data_bytes: int = 0
+    templates_outputs_bytes: int = 0
+
+    @property
+    def option_a_total(self) -> int:
+        return self.option_a_pkgs_bytes + self.option_a_data_bytes
+
+    @property
+    def option_b_total(self) -> int:
+        return self.option_b_pkgs_bytes + self.option_b_weights_bytes + self.option_b_data_bytes
+
+    @property
+    def total(self) -> int:
+        return self.option_a_total + self.option_b_total + self.templates_outputs_bytes
+
+
+@dataclass
 class EnvStatus:
     workspace: Path
     repo_present: bool = False
@@ -128,12 +205,14 @@ class EnvStatus:
     weight_canine: bool = False
     weight_trocr: bool = False
     glyph_counts: Dict[str, int] = field(default_factory=dict)
+    custom_word_count: int = 0
     raw_assignments_count: int = 0
     processed_words_count: int = 0
     finetuned_ckpt_ready: bool = False
     templates_count: int = 0
     input_docs_count: int = 0
     output_pdfs_count: int = 0
+    active_options: List[str] = field(default_factory=lambda: ["A"])
 
     @property
     def option_a_ready(self) -> bool:
@@ -155,9 +234,17 @@ class EnvStatus:
     def total_glyphs(self) -> int:
         return sum(self.glyph_counts.values())
 
+    @property
+    def show_option_a(self) -> bool:
+        return "A" in self.active_options
+
+    @property
+    def show_option_b(self) -> bool:
+        return "B" in self.active_options
+
 
 class AppBackend:
-    """Manages configuration, fast environment diagnostics, package downloads, and task runners."""
+    """Manages config, cross-platform setup, disk metrics, variations, and pipeline execution."""
 
     def __init__(self, workspace: Optional[Path] = None):
         self.workspace = (workspace or resolve_workspace_root()).resolve()
@@ -169,11 +256,11 @@ class AppBackend:
         self._cancel_requested = False
         self._lock = threading.Lock()
 
-        # Cached hardware diagnostics updated asynchronously so UI never stutters
         self._gpu_probed = False
         self._cached_has_gpu = bool(self.config.get("_cached_has_gpu", False))
         self._cached_gpu_name = str(self.config.get("_cached_gpu_name", "Checking hardware..."))
         self._cached_torch_cuda = bool(self.config.get("_cached_torch_cuda", False))
+        self._cached_disk = DiskUsageInfo()
 
     def ensure_directories(self):
         for rel in [
@@ -184,6 +271,7 @@ class AppBackend:
             "data/user_glyphs/lower",
             "data/user_glyphs/digits",
             "data/user_glyphs/symbols",
+            "data/user_glyphs/words",
             "data/blank_templates",
             "input_pdfs",
             "output_pages",
@@ -194,14 +282,22 @@ class AppBackend:
         defaults = {
             "setup_completed": False,
             "selected_option": "A",
+            "active_options": ["A"],
             "pytorch_variant": "cuda124",
             "last_r_style": "mix",
+            "last_pen_color": "original",
             "last_date": "",
             "last_clean_printed_date": False,
             "last_page_numbers": False,
             "last_optics": True,
             "last_fatigue": True,
             "last_correction": True,
+            "template_sequence_mode": "auto_rl",
+            "custom_template_order": [],
+            "api_provider": "disabled",
+            "api_key": "",
+            "api_model": "gemini-2.5-flash",
+            "api_base_url": "",
         }
         if self.config_path.exists():
             try:
@@ -234,13 +330,14 @@ class AppBackend:
         return None
 
     def find_uv(self) -> Optional[Path]:
-        tool_uv = self.cache_dir / "tools" / ("uv.exe" if sys.platform == "win32" else "uv")
+        exe_name = "uv.exe" if sys.platform == "win32" else "uv"
+        tool_uv = self.cache_dir / "tools" / exe_name
         if tool_uv.exists():
             return tool_uv
         which_uv = shutil.which("uv")
         if which_uv:
             return Path(which_uv)
-        local_uv = Path.home() / ".local" / "bin" / "uv.exe"
+        local_uv = Path.home() / ".local" / "bin" / exe_name
         if local_uv.exists():
             return local_uv
         return None
@@ -265,9 +362,44 @@ class AppBackend:
                 pass
         return False, "CPU Only (No NVIDIA GPU detected)"
 
-    def refresh_hardware_async(self, on_done: Optional[Callable[[], None]] = None):
-        """Run nvidia-smi + PyTorch CUDA verification in a background thread cleanly."""
+    def compute_disk_usage(self) -> DiskUsageInfo:
+        info = DiskUsageInfo()
+        venv_py = self.find_venv_python()
+        sp = _site_packages_dir(venv_py) if venv_py else None
+        if sp and sp.exists():
+            try:
+                for entry in sp.iterdir():
+                    low = entry.name.lower()
+                    if any(low.startswith(p) for p in OPTION_B_SITE_PREFIXES):
+                        info.option_b_pkgs_bytes += _dir_size_bytes(entry)
+                    elif any(low.startswith(p) for p in OPTION_A_SITE_PREFIXES):
+                        info.option_a_pkgs_bytes += _dir_size_bytes(entry)
+            except Exception:
+                pass
 
+        info.option_a_data_bytes = _dir_size_bytes(self.workspace / "data" / "user_glyphs")
+
+        dp_dir = self.workspace / "DiffusionPen"
+        for sub in ("diffusionpen_iam_model_path", "stable-diffusion-v1-5", "style_models", "finetuned_diffusionpen"):
+            info.option_b_weights_bytes += _dir_size_bytes(dp_dir / sub)
+        for hf_root in (Path.home() / ".cache" / "huggingface" / "hub", self.cache_dir / "huggingface" / "hub"):
+            info.option_b_weights_bytes += _dir_size_bytes(hf_root / "models--google--canine-c")
+            info.option_b_weights_bytes += _dir_size_bytes(hf_root / "models--microsoft--trocr-large-handwritten")
+        info.option_b_weights_bytes += _dir_size_bytes(self.cache_dir / "paddle")
+
+        info.option_b_data_bytes = (
+            _dir_size_bytes(self.workspace / "data" / "processed_dataset")
+            + _dir_size_bytes(self.workspace / "data" / "raw_assignments")
+        )
+        info.templates_outputs_bytes = (
+            _dir_size_bytes(self.workspace / "data" / "blank_templates")
+            + _dir_size_bytes(self.workspace / "input_pdfs")
+            + _dir_size_bytes(self.workspace / "output_pages")
+        )
+        self._cached_disk = info
+        return info
+
+    def refresh_hardware_async(self, on_done: Optional[Callable[[], None]] = None, with_disk: bool = False):
         def worker():
             has_gpu, gpu_label = self.detect_nvidia_gpu()
             torch_cuda = False
@@ -276,7 +408,6 @@ class AppBackend:
                 mods = _fast_check_modules(venv_py, {"torch": "torch"})
                 if mods.get("torch"):
                     sp = _site_packages_dir(venv_py)
-                    # Check PyTorch CUDA tag fast or verify once in background
                     try:
                         res = subprocess.run(
                             [str(venv_py), "-c", "import torch; print('1' if torch.cuda.is_available() else '0')"],
@@ -292,6 +423,9 @@ class AppBackend:
                     if not torch_cuda and sp and any(sp.glob("torch-*+cu*.dist-info")) and has_gpu:
                         torch_cuda = True
 
+            if with_disk:
+                self.compute_disk_usage()
+
             self._gpu_probed = True
             self._cached_has_gpu = has_gpu
             self._cached_gpu_name = gpu_label
@@ -305,8 +439,15 @@ class AppBackend:
 
         threading.Thread(target=worker, daemon=True).start()
 
+    def refresh_disk_async(self, on_done: Optional[Callable[[], None]] = None):
+        def worker():
+            self.compute_disk_usage()
+            if on_done:
+                on_done()
+
+        threading.Thread(target=worker, daemon=True).start()
+
     def probe_environment(self) -> EnvStatus:
-        """Ultra-fast (<5ms) workspace, dependency, weight, and file count inspection."""
         status = EnvStatus(workspace=self.workspace)
         status.repo_present = (self.workspace / "3_render_on_template.py").exists() and (
             self.workspace / "setup_glyphs.py"
@@ -323,7 +464,6 @@ class AppBackend:
         status.option_a_modules = _fast_check_modules(status.venv_python, OPTION_A_IMPORTS)
         status.option_b_modules = _fast_check_modules(status.venv_python, OPTION_B_IMPORTS)
 
-        # Check Option B weights on disk / HF cache cleanly
         dp_dir = self.workspace / "DiffusionPen"
         status.weight_diffusionpen = (
             (dp_dir / "diffusionpen_iam_model_path" / "models" / "ckpt.pt").exists()
@@ -341,6 +481,7 @@ class AppBackend:
             sub: sum(1 for _ in (ug / sub).glob("*.png")) if (ug / sub).exists() else 0
             for sub in ("upper", "lower", "digits", "symbols")
         }
+        status.custom_word_count = sum(1 for _ in (ug / "words").glob("*.png")) if (ug / "words").exists() else 0
         status.raw_assignments_count = len(self.list_raw_assignment_files())
         words_dir = self.workspace / "data" / "processed_dataset" / "words"
         status.processed_words_count = sum(1 for _ in words_dir.glob("*.png")) if words_dir.exists() else 0
@@ -348,6 +489,13 @@ class AppBackend:
         status.templates_count = len(self.list_template_files())
         status.input_docs_count = len(self.list_input_documents())
         status.output_pdfs_count = len(self.list_output_pdfs())
+
+        # Determine active visibility modes strictly: hide unselected option until user downloads it
+        active = list(self.config.get("active_options", []))
+        if not active:
+            sel = str(self.config.get("selected_option", "A")).upper()
+            active = ["A", "B"] if sel == "BOTH" else ([sel] if sel in ("A", "B") else ["A"])
+        status.active_options = active
         return status
 
     def list_raw_assignment_files(self) -> List[Path]:
@@ -389,7 +537,7 @@ class AppBackend:
             reverse=True,
         )
 
-    def import_files_to(self, files: List[str], dest_subdir: str, prefix: str = "") -> List[Path]:
+    def import_files_to(self, files: List[str], dest_subdir: str, prefix: str = "", unique: bool = False) -> List[Path]:
         dest = self.workspace / dest_subdir
         dest.mkdir(parents=True, exist_ok=True)
         imported = []
@@ -399,14 +547,210 @@ class AppBackend:
                 continue
             target_name = f"{prefix}{src.name}" if prefix and not src.name.lower().startswith(prefix.lower()) else src.name
             target = dest / target_name
+            if unique and target.exists() and src.resolve() != target.resolve():
+                idx = 2
+                while (dest / f"{Path(target_name).stem}_{idx}{src.suffix}").exists():
+                    idx += 1
+                target = dest / f"{Path(target_name).stem}_{idx}{src.suffix}"
             if src.resolve() != target.resolve():
                 shutil.copy2(src, target)
             imported.append(target)
         return imported
 
-    def generate_clean_ruled_templates(self) -> List[Path]:
-        """Generate crisp synthetic cream ruled paper Left + Right templates using Qt QImage."""
+    # ==================================================================
+    #  Custom Character & Whole-Word Variations (User-Extensible)
+    # ==================================================================
+
+    @staticmethod
+    def _char_location(ch: str) -> Tuple[str, str]:
+        punct_map = {
+            ".": "dot", ",": "comma", "!": "exclam", "?": "question",
+            ":": "colon", ";": "semicolon", "-": "minus", "+": "plus",
+            "=": "equal", "/": "slash", "(": "lparen", ")": "rparen",
+            "%": "percent", "$": "dollar", '"': "quote", "'": "squote",
+            "#": "hashtag", "@": "at",
+        }
+        if ch in punct_map:
+            return "symbols", punct_map[ch]
+        if ch.isupper():
+            return "upper", ch
+        if ch.isdigit():
+            return "digits", ch
+        return "lower", ch.lower()
+
+    @staticmethod
+    def extract_ink_qimage(src_image) -> "QImage":
+        """Strip white/light paper background from a QImage (photo or drawing canvas) -> tight RGBA ink."""
         from PySide6.QtCore import Qt
+        from PySide6.QtGui import QColor, QImage
+
+        img = src_image.convertToFormat(QImage.Format.Format_RGBA8888)
+        w, h = img.width(), img.height()
+        # Check if image already uses transparent background (e.g. from interactive drawing canvas)
+        transparent_cnt = 0
+        sample_step = max(1, (w * h) // 400)
+        for idx in range(0, w * h, sample_step):
+            if img.pixelColor(idx % w, idx // w).alpha() < 20:
+                transparent_cnt += 1
+        already_transparent = transparent_cnt > 40
+
+        if not already_transparent:
+            # Strip paper brightness using corner/percentile paper estimate
+            bg_samples = []
+            for sx in range(0, w, max(1, w // 20)):
+                for sy in (0, max(0, h - 1)):
+                    c = img.pixelColor(sx, sy)
+                    bg_samples.append(0.299 * c.red() + 0.587 * c.green() + 0.114 * c.blue())
+            paper_lum = sorted(bg_samples)[int(len(bg_samples) * 0.8)] if bg_samples else 245.0
+            for y in range(h):
+                for x in range(w):
+                    c = img.pixelColor(x, y)
+                    lum = 0.299 * c.red() + 0.587 * c.green() + 0.114 * c.blue()
+                    diff = paper_lum - lum
+                    alpha = int(max(0, min(255, (diff - 28.0) / 68.0 * 255.0)))
+                    if alpha < 24:
+                        alpha = 0
+                    c.setAlpha(alpha)
+                    img.setPixelColor(x, y, c)
+
+        # Tight bounding box around non-transparent ink pixels
+        min_x, min_y, max_x, max_y = w, h, -1, -1
+        for y in range(h):
+            for x in range(w):
+                if img.pixelColor(x, y).alpha() > 20:
+                    if x < min_x:
+                        min_x = x
+                    if y < min_y:
+                        min_y = y
+                    if x > max_x:
+                        max_x = x
+                    if y > max_y:
+                        max_y = y
+
+        if max_x < min_x or max_y < min_y:
+            raise ValueError("No ink strokes found in the drawing or uploaded image.")
+
+        x1 = max(0, min_x - 3)
+        y1 = max(0, min_y - 3)
+        x2 = min(w - 1, max_x + 3)
+        y2 = min(h - 1, max_y + 3)
+        return img.copy(x1, y1, (x2 - x1 + 1), (y2 - y1 + 1))
+
+    def save_char_variation(self, ch: str, qimg_or_path) -> Path:
+        from PySide6.QtGui import QImage
+
+        if not ch or len(ch.strip()) != 1:
+            raise ValueError("Enter exactly 1 character for a character variation.")
+        ch = ch.strip()
+        sub, stem = self._char_location(ch)
+        out_dir = self.workspace / "data" / "user_glyphs" / sub
+        out_dir.mkdir(parents=True, exist_ok=True)
+
+        img = QImage(str(qimg_or_path)) if isinstance(qimg_or_path, (str, Path)) else qimg_or_path
+        tight = self.extract_ink_qimage(img)
+
+        idx = 1
+        while (out_dir / f"{stem}_var{idx}.png").exists():
+            idx += 1
+        out_path = out_dir / f"{stem}_var{idx}.png"
+        tight.save(str(out_path), "PNG")
+        return out_path
+
+    def save_word_variation(self, word: str, qimg_or_path, baseline_ratio: float = 0.78) -> Path:
+        import re
+        from PySide6.QtGui import QImage
+
+        word = word.strip()
+        if not word or " " in word:
+            raise ValueError("Enter a single word without spaces (e.g. 'the' or 'Algorithm').")
+        words_dir = self.workspace / "data" / "user_glyphs" / "words"
+        words_dir.mkdir(parents=True, exist_ok=True)
+
+        img = QImage(str(qimg_or_path)) if isinstance(qimg_or_path, (str, Path)) else qimg_or_path
+        tight = self.extract_ink_qimage(img)
+
+        safe_stem = re.sub(r"[^A-Za-z0-9_-]", "_", word) or "word"
+        idx = 1
+        while (words_dir / f"{safe_stem}__var{idx}.png").exists():
+            idx += 1
+        fname = f"{safe_stem}__var{idx}.png"
+        out_path = words_dir / fname
+        tight.save(str(out_path), "PNG")
+
+        manifest_p = words_dir / "manifest.json"
+        manifest = {}
+        if manifest_p.exists():
+            try:
+                manifest = json.loads(manifest_p.read_text(encoding="utf-8"))
+            except Exception:
+                manifest = {}
+        manifest.setdefault(word, []).append({
+            "file": fname,
+            "baseline_ratio": float(baseline_ratio),
+            "cap_ratio": 0.65,
+        })
+        manifest_p.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+        return out_path
+
+    def list_custom_variations(self) -> List[Tuple[str, str, Path]]:
+        """Returns list of (display_label, kind_tag, file_path) for custom char variants and word variants."""
+        ug = self.workspace / "data" / "user_glyphs"
+        items: List[Tuple[str, str, Path]] = []
+        for sub in ("upper", "lower", "digits", "symbols"):
+            d = ug / sub
+            if d.exists():
+                for p in sorted(d.glob("*_*.png")):
+                    items.append((f"Char '{p.stem.split('_')[0]}' ({p.name})", "char", p))
+
+        words_dir = ug / "words"
+        if words_dir.exists():
+            manifest_p = words_dir / "manifest.json"
+            seen = set()
+            if manifest_p.exists():
+                try:
+                    manifest = json.loads(manifest_p.read_text(encoding="utf-8"))
+                    for w_key, entries in manifest.items():
+                        for ent in entries:
+                            fp = words_dir / ent.get("file", "")
+                            if fp.exists():
+                                seen.add(fp.name)
+                                items.append((f"Word \"{w_key}\" ({fp.name})", "word", fp))
+                except Exception:
+                    pass
+            for p in sorted(words_dir.glob("*.png")):
+                if p.name not in seen:
+                    items.append((f"Word \"{p.stem.split('__')[0]}\" ({p.name})", "word", p))
+        return items
+
+    def delete_custom_variation(self, path: Path):
+        p = Path(path)
+        if p.exists():
+            p.unlink(missing_ok=True)
+        words_dir = self.workspace / "data" / "user_glyphs" / "words"
+        manifest_p = words_dir / "manifest.json"
+        if manifest_p.exists():
+            try:
+                manifest = json.loads(manifest_p.read_text(encoding="utf-8"))
+                changed = False
+                for k in list(manifest.keys()):
+                    orig = manifest[k]
+                    kept = [e for e in orig if e.get("file") != p.name]
+                    if len(kept) != len(orig):
+                        changed = True
+                    if kept:
+                        manifest[k] = kept
+                    else:
+                        manifest.pop(k, None)
+                if changed:
+                    manifest_p.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+            except Exception:
+                pass
+
+    # ==================================================================
+    #  Digital Ruled Blank Templates Fallback
+    # ==================================================================
+
+    def generate_clean_ruled_templates(self) -> List[Path]:
         from PySide6.QtGui import QColor, QImage, QPainter, QPen
 
         tpl_dir = self.workspace / "data" / "blank_templates"
@@ -420,7 +764,6 @@ class AppBackend:
             img.fill(QColor(245, 243, 236))
             painter = QPainter(img)
 
-            # Soft spiral-edge shading + margin guide
             if side == "left":
                 for dx in range(180):
                     shade = int(245 - (1.0 - dx / 180.0) * 26)
@@ -436,23 +779,19 @@ class AppBackend:
                 hole_x = int(w * 0.085)
                 margin_x = int(w * 0.148)
 
-            # Red vertical margin rule
             painter.setPen(QPen(QColor(214, 152, 160), 3))
             painter.drawLine(margin_x, 0, margin_x, h)
 
-            # Top double header rule
             painter.setPen(QPen(QColor(158, 170, 192), 3))
             painter.drawLine(40, 345, w - 40, 345)
             painter.setPen(QPen(QColor(158, 170, 192), 2))
             painter.drawLine(40, 355, w - 40, 355)
 
-            # Horizontal ruled lines (y=460..3052, spacing=108px)
             painter.setPen(QPen(QColor(176, 188, 206), 3))
             for y in range(460, 3060, 108):
                 jitter = rng.randint(-1, 1)
                 painter.drawLine(30, y + jitter, w - 30, y + jitter)
 
-            # Spiral ring holes
             painter.setPen(QPen(QColor(185, 182, 175), 2))
             painter.setBrush(QColor(48, 50, 58))
             for hy in range(140, h - 100, 125):
@@ -464,8 +803,11 @@ class AppBackend:
             created.append(out_path)
         return created
 
+    # ==================================================================
+    #  Cross-Platform Bootstrapping & Setup Installer
+    # ==================================================================
+
     def ensure_repo_source(self, log: Callable[[str], None]) -> bool:
-        """Download source scripts if the standalone .exe was launched inside an empty folder."""
         if (self.workspace / "3_render_on_template.py").exists() and (self.workspace / "setup_glyphs.py").exists():
             return True
 
@@ -503,25 +845,42 @@ class AppBackend:
             return venv_py
 
         uv_exe = self.find_uv()
-        if uv_exe is None and sys.platform == "win32":
-            log("[Bootstrap] Installing portable uv package manager...")
+        if uv_exe is None:
             tools_dir = self.cache_dir / "tools"
             tools_dir.mkdir(parents=True, exist_ok=True)
-            uv_zip = tools_dir / "uv.zip"
-            try:
-                urllib.request.urlretrieve(UV_WIN64_ZIP_URL, str(uv_zip))
-                with zipfile.ZipFile(uv_zip, "r") as zf:
-                    for m in zf.infolist():
-                        if m.filename.endswith("uv.exe"):
-                            target = tools_dir / "uv.exe"
-                            with zf.open(m) as src, open(target, "wb") as out:
-                                shutil.copyfileobj(src, out)
-                            uv_exe = target
-                            break
-                if uv_exe and uv_exe.exists():
-                    log(f"[Success] Portable uv ready at {uv_exe}")
-            except Exception as exc:
-                log(f"[Warning] Failed to fetch portable uv: {exc}")
+            if sys.platform == "win32":
+                log("[Bootstrap] Downloading standalone uv for Windows...")
+                uv_zip = tools_dir / "uv.zip"
+                try:
+                    urllib.request.urlretrieve(UV_WIN64_ZIP_URL, str(uv_zip))
+                    with zipfile.ZipFile(uv_zip, "r") as zf:
+                        for m in zf.infolist():
+                            if m.filename.endswith("uv.exe"):
+                                target = tools_dir / "uv.exe"
+                                with zf.open(m) as src, open(target, "wb") as out:
+                                    shutil.copyfileobj(src, out)
+                                uv_exe = target
+                                break
+                except Exception as exc:
+                    log(f"[Warning] Portable uv download failed: {exc}")
+            else:
+                arch = platform.machine().lower()
+                uv_url = UV_LINUX_ARM_TAR_URL if ("aarch64" in arch or "arm64" in arch) else UV_LINUX_X64_TAR_URL
+                log(f"[Bootstrap] Downloading standalone uv for Linux ({arch})...")
+                uv_tgz = tools_dir / "uv.tar.gz"
+                try:
+                    urllib.request.urlretrieve(uv_url, str(uv_tgz))
+                    with tarfile.open(uv_tgz, "r:gz") as tf:
+                        for m in tf.getmembers():
+                            if m.isfile() and os.path.basename(m.name) == "uv":
+                                target = tools_dir / "uv"
+                                with tf.extractfile(m) as src, open(target, "wb") as out:
+                                    shutil.copyfileobj(src, out)
+                                target.chmod(0o755)
+                                uv_exe = target
+                                break
+                except Exception as exc:
+                    log(f"[Warning] Portable uv download failed: {exc}")
 
         if uv_exe and uv_exe.exists():
             log("[Env] Creating .venv (Python 3.11)...")
@@ -531,7 +890,7 @@ class AppBackend:
             if code == 0 and venv_py.exists():
                 return venv_py
 
-        sys_py = shutil.which("python") or shutil.which("python3")
+        sys_py = shutil.which("python3") or shutil.which("python")
         if not sys_py and not getattr(sys, "frozen", False):
             sys_py = sys.executable
         if sys_py:
@@ -568,6 +927,10 @@ class AppBackend:
             return 1
 
         opt = option.upper()
+        active_set = set(self.config.get("active_options", []))
+        if not self.config.get("setup_completed", False):
+            active_set = set()
+
         if opt in ("A", "BOTH"):
             req_a = self.workspace / "requirements_option_a.txt"
             if req_a.exists() and install_packages:
@@ -576,6 +939,7 @@ class AppBackend:
                 if rc != 0:
                     return rc
                 log("[Success] Option A dependencies installed.")
+            active_set.add("A")
 
         if opt in ("B", "BOTH"):
             if install_packages:
@@ -612,12 +976,17 @@ class AppBackend:
                 rc = self.run_script("download_weights.py", [], log)
                 if rc != 0:
                     return rc
+            active_set.add("B")
+
+        if not active_set:
+            active_set.add("A")
 
         self.config["setup_completed"] = True
-        self.config["selected_option"] = "both" if opt == "BOTH" else opt
+        self.config["selected_option"] = "both" if active_set == {"A", "B"} else ("B" if "B" in active_set else "A")
+        self.config["active_options"] = sorted(active_set)
         self.config["pytorch_variant"] = pytorch_variant
         self.save_config()
-        self.refresh_hardware_async()
+        self.refresh_hardware_async(with_disk=True)
         return 0
 
     def run_script(self, script_name: str, args: List[str], log: Callable[[str], None]) -> int:

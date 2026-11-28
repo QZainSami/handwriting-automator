@@ -1,14 +1,15 @@
 """
 Step 3 View: Assignment Renderer Studio (PySide6 Rounded Modern UI)
-- Clean document picker (showing readable filename labels + full Path metadata)
-- Built-in Quick Note / DSA Markdown composer dialog
-- All 3_render_on_template.py flags & smooth animated toggles
+- Clean document picker & built-in Quick Note / Markdown composer (plus optional AI API cleanup)
+- Pen ink color swatches & custom color picker
+- Multi-page output sequence awareness + all 3_render_on_template.py realism options
 - Multi-page output pager with rounded preview & click-to-zoom lightbox
 """
 
+import threading
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -23,6 +24,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from gui.api_helper import DEFAULT_MODELS, format_text_for_notebook
 from gui.backend import AppBackend, EnvStatus
 from gui.theme import MONO_FONT, Palette
 from gui.widgets import (
@@ -30,11 +32,12 @@ from gui.widgets import (
     AnimatedToggle,
     CardFrame,
     ImagePreviewCard,
+    PenColorPicker,
     SmoothScrollPage,
     open_path_in_os,
 )
 
-SAMPLE_DSA_NOTE = """Data Structures & Algorithms - Quick Notes
+SAMPLE_NOTE = """Algorithms & Complexity - Quick Notes
 
 1. Binary Search Tree Insertion
 [TREE: [50, [30, [20, None, None], [40, None, None]], [70, [60, None, None], [85, None, None]]]]
@@ -52,14 +55,19 @@ SAMPLE_DSA_NOTE = """Data Structures & Algorithms - Quick Notes
 
 
 class NoteComposerDialog(QDialog):
-    """Smooth modal dialog for writing Markdown notes with inline DSA tags."""
+    """Smooth modal dialog for writing Markdown notes with inline diagrams and optional AI API formatting."""
 
-    def __init__(self, workspace: Path, parent=None):
+    _sig_ai_done = Signal(bool, str)
+
+    def __init__(self, backend: AppBackend, parent=None):
         super().__init__(parent)
-        self.workspace = workspace
+        self.backend = backend
+        self.workspace = backend.workspace
         self.saved_path: Path | None = None
-        self.setWindowTitle("Quick Note & DSA Markdown Composer")
-        self.resize(780, 560)
+        self._sig_ai_done.connect(self._on_ai_done)
+
+        self.setWindowTitle("Quick Note & Diagram Markdown Composer")
+        self.resize(800, 580)
         self.setStyleSheet(f"background-color: {Palette.BACKGROUND}; color: {Palette.FOREGROUND};")
 
         lay = QVBoxLayout(self)
@@ -69,23 +77,32 @@ class NoteComposerDialog(QDialog):
         top = QHBoxLayout()
         lbl = QLabel("Filename (.md / .txt):")
         lbl.setStyleSheet(f"color: {Palette.CYAN}; font-weight: 600;")
-        self.name_edit = QLineEdit("dsa_quick_notes.md")
+        self.name_edit = QLineEdit("quick_notes.md")
         top.addWidget(lbl)
         top.addWidget(self.name_edit, 1)
+
+        self.ai_btn = AnimatedButton("Clean / Format with AI API", "outline_purple", compact=True)
+        self.ai_btn.clicked.connect(self._format_with_ai)
+        top.addWidget(self.ai_btn)
         lay.addLayout(top)
 
-        tip = QLabel("Tip: Include [TREE: ...], [GRAPH: ...], [ARRAY: ...] or Markdown | Pipe | Tables | anywhere inside your text.")
+        tip = QLabel(
+            "Tip: Include [TREE: ...], [GRAPH: ...], [ARRAY: ...] or Markdown | Pipe | Tables | anywhere inside your text. "
+            "Or paste messy notes and click 'Clean / Format with AI API'."
+        )
         tip.setStyleSheet(f"color: {Palette.YELLOW}; font-size: 9pt;")
         tip.setWordWrap(True)
         lay.addWidget(tip)
 
         self.editor = QPlainTextEdit()
-        self.editor.setPlainText(SAMPLE_DSA_NOTE)
+        self.editor.setPlainText(SAMPLE_NOTE)
         self.editor.setStyleSheet(f"font-family: '{MONO_FONT}', monospace; font-size: 9.5pt;")
         lay.addWidget(self.editor, 1)
 
         bot = QHBoxLayout()
-        bot.addStretch(1)
+        self.ai_lbl = QLabel("")
+        self.ai_lbl.setStyleSheet(f"color: {Palette.MUTED_TEXT}; font-size: 9pt;")
+        bot.addWidget(self.ai_lbl, 1)
         cancel_btn = AnimatedButton("Cancel", "secondary")
         cancel_btn.clicked.connect(self.reject)
         save_btn = AnimatedButton("Save to input_pdfs & Select", "success")
@@ -93,6 +110,45 @@ class NoteComposerDialog(QDialog):
         bot.addWidget(cancel_btn)
         bot.addWidget(save_btn)
         lay.addLayout(bot)
+
+    def _format_with_ai(self):
+        cfg = self.backend.config
+        prov = cfg.get("api_provider", "")
+        key = cfg.get("api_key", "")
+        model = cfg.get("api_model", "") or DEFAULT_MODELS.get(prov, "")
+        base = cfg.get("api_base_url", "")
+        if not prov or (not key and prov != "ollama"):
+            QMessageBox.information(
+                self,
+                "AI API Not Configured",
+                "Add a Gemini, OpenAI, or Ollama API setting under Settings -> Optional AI API Integration first.",
+            )
+            return
+        raw = self.editor.toPlainText().strip()
+        if not raw:
+            return
+        self.ai_btn.setEnabled(False)
+        self.ai_lbl.setText(f"Formatting with {prov} ({model})...")
+        self.ai_lbl.setStyleSheet(f"color: {Palette.CYAN}; font-size: 9pt;")
+
+        def worker():
+            try:
+                out = format_text_for_notebook(prov, key, model, raw, base)
+                self._sig_ai_done.emit(True, out)
+            except Exception as exc:
+                self._sig_ai_done.emit(False, str(exc))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_ai_done(self, ok: bool, payload: str):
+        self.ai_btn.setEnabled(True)
+        if ok:
+            self.editor.setPlainText(payload)
+            self.ai_lbl.setText("Formatted cleanly for notebook rendering.")
+            self.ai_lbl.setStyleSheet(f"color: {Palette.GREEN}; font-size: 9pt;")
+        else:
+            self.ai_lbl.setText(f"API error: {payload}")
+            self.ai_lbl.setStyleSheet(f"color: {Palette.RED}; font-size: 9pt;")
 
     def _on_save(self):
         name = self.name_edit.text().strip() or "quick_note.md"
@@ -126,21 +182,20 @@ class RenderStudioView(SmoothScrollPage):
         t.setObjectName("PageTitle")
         hdr.addWidget(t)
         hdr.addStretch(1)
-        b_dsa = AnimatedButton("Open Graphs & Tables Studio ->", "outline_purple")
-        b_dsa.clicked.connect(lambda: self.app.show_view("diagrams"))
-        hdr.addWidget(b_dsa)
+        b_diag = AnimatedButton("Open Graphs & Tables Studio ->", "outline_purple")
+        b_diag.clicked.connect(lambda: self.app.show_view("diagrams"))
+        hdr.addWidget(b_diag)
         lay.addLayout(hdr)
 
         split = QHBoxLayout()
         split.setSpacing(14)
 
-        # Left column
         left_w = QVBoxLayout()
         left_w.setSpacing(12)
 
         self.doc_card = CardFrame(
             "1. Input Document (.docx, .pdf, .txt, .md)",
-            "Pick an assignment document or compose a Markdown note with inline trees, graphs & tables.",
+            "Pick an assignment file or compose/format a Markdown note with inline graphs, trees & tables.",
             accent=Palette.CYAN,
             badge_text="0 DOCS",
         )
@@ -149,6 +204,8 @@ class RenderStudioView(SmoothScrollPage):
         pick_row.setSpacing(8)
         self.doc_combo = QComboBox()
         self.doc_combo.setEditable(True)
+        self.doc_combo.setMinimumWidth(140)
+        self.doc_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.doc_combo.currentIndexChanged.connect(self._on_doc_combo_changed)
         b_br = AnimatedButton("Browse Doc...", "cyan")
         b_br.clicked.connect(self._browse_doc)
@@ -158,7 +215,7 @@ class RenderStudioView(SmoothScrollPage):
 
         note_row = QHBoxLayout()
         note_row.setSpacing(8)
-        b_note = AnimatedButton("Write Quick Note / Markdown", "secondary")
+        b_note = AnimatedButton("Write Quick Note / AI Format", "secondary")
         b_note.clicked.connect(self._open_note_composer)
         b_in_dir = AnimatedButton("Open input_pdfs", "outline_cyan")
         b_in_dir.clicked.connect(lambda: open_path_in_os(self.backend.workspace / "input_pdfs"))
@@ -169,14 +226,23 @@ class RenderStudioView(SmoothScrollPage):
         left_w.addWidget(self.doc_card)
 
         # Options card
-        opt_card = CardFrame("2. Handwriting Realism & Page Options", accent=Palette.PURPLE)
+        opt_card = CardFrame("2. Pen Ink, Realism & Page Options", accent=Palette.PURPLE)
+
+        ink_lbl = QLabel("Pen Ink Color:")
+        ink_lbl.setStyleSheet(f"color: {Palette.CYAN}; font-weight: 700; font-size: 9.5pt; background: transparent;")
+        opt_card.body_layout.addWidget(ink_lbl)
+        self.pen_picker = PenColorPicker(initial=cfg.get("last_pen_color", "original"))
+        opt_card.body_layout.addWidget(self.pen_picker)
 
         form = QFormLayout()
         form.setSpacing(8)
         self.output_name_e = QLineEdit("final_handwritten.pdf")
         self.r_style_cb = QComboBox()
-        self.r_style_cb.addItems(["mix", "print", "hook", "cursive"])
-        idx = self.r_style_cb.findText(cfg.get("last_r_style", "mix"))
+        self.r_style_cb.addItem("mix (Auto-cycle variations)", "mix")
+        self.r_style_cb.addItem("print (Clean strokes)", "print")
+        self.r_style_cb.addItem("hook (Connected tails)", "hook")
+        self.r_style_cb.addItem("cursive (Fluid strokes)", "cursive")
+        idx = self.r_style_cb.findData(cfg.get("last_r_style", "mix"))
         if idx >= 0:
             self.r_style_cb.setCurrentIndex(idx)
 
@@ -194,11 +260,22 @@ class RenderStudioView(SmoothScrollPage):
         self.start_line_e = QLineEdit("")
         self.start_line_e.setPlaceholderText("Auto-detect (0-25)")
 
+        seq_row = QHBoxLayout()
+        seq_row.setSpacing(8)
+        self.seq_lbl = QLabel("Right -> Left Loop")
+        self.seq_lbl.setStyleSheet(f"color: {Palette.CYAN}; font-family: '{MONO_FONT}', monospace; font-size: 9pt; background: transparent;")
+        b_seq_cfg = AnimatedButton("Change in Step 2", "ghost", compact=True)
+        b_seq_cfg.clicked.connect(lambda: self.app.show_view("templates"))
+        seq_row.addWidget(self.seq_lbl)
+        seq_row.addWidget(b_seq_cfg)
+        seq_row.addStretch(1)
+
         form.addRow("Output PDF Name:", self.output_name_e)
-        form.addRow("Lowercase 'r' Style:", self.r_style_cb)
+        form.addRow("Variation Style:", self.r_style_cb)
         form.addRow("Handwritten Date:", self.date_e)
         form.addRow("Cover Page (Page 1):", cov_row)
         form.addRow("Start Line P1:", self.start_line_e)
+        form.addRow("Page Order:", seq_row)
         opt_card.body_layout.addLayout(form)
 
         sep = QFrame()
@@ -206,7 +283,7 @@ class RenderStudioView(SmoothScrollPage):
         sep.setStyleSheet(f"background-color: {Palette.BORDER};")
         opt_card.body_layout.addWidget(sep)
 
-        self.t_clean_date = AnimatedToggle("Erase Printed 'Date ____' Label (--clean_printed_date)", bool(cfg.get("last_clean_printed_date", False)))
+        self.t_clean_date = AnimatedToggle("Erase Printed 'Date ____' Label", bool(cfg.get("last_clean_printed_date", False)))
         self.t_page_nums = AnimatedToggle("Add Corner Page Numbers (Page 1, Page 2...)", bool(cfg.get("last_page_numbers", False)))
         self.t_optics = AnimatedToggle("Mobile Optics (Lens Vignette + Spiral Shadow)", bool(cfg.get("last_optics", True)))
         self.t_fatigue = AnimatedToggle("Progressive Hand Fatigue (Slant & Spacing Drift)", bool(cfg.get("last_fatigue", True)))
@@ -249,7 +326,7 @@ class RenderStudioView(SmoothScrollPage):
 
         b_open_pdf = AnimatedButton("Open PDF", "primary", compact=True)
         b_open_pdf.clicked.connect(self._open_compiled_pdf)
-        b_open_out = AnimatedButton("Output Folder", "outline_cyan", compact=True)
+        b_open_out = AnimatedButton("Folder", "outline_cyan", compact=True)
         b_open_out.clicked.connect(lambda: open_path_in_os(self.backend.workspace / "output_pages"))
         nav_l.addWidget(b_open_pdf)
         nav_l.addWidget(b_open_out)
@@ -307,11 +384,20 @@ class RenderStudioView(SmoothScrollPage):
             self.cover_e.setText(path)
 
     def _open_note_composer(self):
-        dlg = NoteComposerDialog(self.backend.workspace, self)
+        dlg = NoteComposerDialog(self.backend, self)
         if dlg.exec() == QDialog.DialogCode.Accepted and dlg.saved_path:
             self.app.append_log(f"[Composer] Saved note to {dlg.saved_path}")
             self.app.refresh_all_views()
             self._select_doc_in_combo(dlg.saved_path)
+
+    def _build_page_sequence_arg(self) -> str:
+        mode = self.backend.config.get("template_sequence_mode", "auto_rl")
+        order = self.backend.config.get("custom_template_order", [])
+        if mode == "custom" and order:
+            return ",".join(order)
+        if mode == "auto_lr":
+            return "auto_lr"
+        return "auto_rl"
 
     def _start_render(self):
         env = self.backend.probe_environment()
@@ -321,7 +407,7 @@ class RenderStudioView(SmoothScrollPage):
             return
 
         if env.total_glyphs == 0:
-            if QMessageBox.question(self, "No Glyphs Extracted", "Your glyph bank (data/user_glyphs/) is empty.\nGo to Step 1 to set up your A-Z/a-z/0-9 calibration sheet first?") == QMessageBox.StandardButton.Yes:
+            if QMessageBox.question(self, "No Glyphs Extracted", "Your glyph bank (data/user_glyphs/) is empty.\nGo to Step 1 to set up your calibration sheet first?") == QMessageBox.StandardButton.Yes:
                 self.app.show_view("collect")
             return
 
@@ -342,7 +428,16 @@ class RenderStudioView(SmoothScrollPage):
         if not out_path.is_absolute():
             out_path = (self.backend.workspace / out_rel).resolve()
 
-        args = ["--output", str(out_path), "--r_style", self.r_style_cb.currentText() or "mix"]
+        r_style_val = str(self.r_style_cb.currentData() or "mix")
+        pen_color = self.pen_picker.color()
+        page_seq = self._build_page_sequence_arg()
+
+        args = [
+            "--output", str(out_path),
+            "--r_style", r_style_val,
+            "--pen_color", pen_color,
+            "--page_sequence", page_seq,
+        ]
         if doc_val:
             args.extend(["--pdf", doc_val])
 
@@ -370,7 +465,8 @@ class RenderStudioView(SmoothScrollPage):
             args.append("--no_correction")
 
         self.backend.config.update({
-            "last_r_style": self.r_style_cb.currentText(),
+            "last_r_style": r_style_val,
+            "last_pen_color": pen_color,
             "last_date": date_s,
             "last_clean_printed_date": self.t_clean_date.isChecked(),
             "last_page_numbers": self.t_page_nums.isChecked(),
@@ -381,6 +477,7 @@ class RenderStudioView(SmoothScrollPage):
         self.backend.save_config()
 
         def done(rc):
+            self.backend.refresh_disk_async(self.app.trigger_refresh_from_thread)
             self.app.refresh_all_views()
             if rc == 0:
                 self._last_output_pdf = out_path
@@ -422,7 +519,7 @@ class RenderStudioView(SmoothScrollPage):
         if target is None:
             pdfs = self.backend.list_output_pdfs()
             for pdf in pdfs:
-                if "calibration" not in pdf.name.lower() and "specimen" not in pdf.name.lower():
+                if "calibration" not in pdf.name.lower() and "specimen" not in pdf.name.lower() and "visual_guide" not in pdf.name.lower():
                     target = pdf
                     break
             if target is None and pdfs:
@@ -433,6 +530,15 @@ class RenderStudioView(SmoothScrollPage):
             QMessageBox.information(self, "No PDF Yet", "Generate handwritten pages first.")
 
     def refresh_status(self, env: EnvStatus):
+        mode = self.backend.config.get("template_sequence_mode", "auto_rl")
+        order = self.backend.config.get("custom_template_order", [])
+        if mode == "custom" and order:
+            self.seq_lbl.setText(f"Custom ({len(order)} steps)")
+        elif mode == "auto_lr":
+            self.seq_lbl.setText("Left -> Right Loop")
+        else:
+            self.seq_lbl.setText("Right -> Left Loop")
+
         docs = self.backend.list_input_documents()
         prev_data = self.doc_combo.currentData()
         self.doc_combo.blockSignals(True)

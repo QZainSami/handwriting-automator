@@ -1,15 +1,17 @@
 """
-Step 1 View: Collect Handwriting & Train Your Model (PySide6 Rounded Modern UI)
-- Guides user to write & photograph A-Z, a-z, 0-9, symbols & alternate styles
+Step 1 View: Collect Handwriting & Custom Variations (PySide6 Rounded Modern UI)
+- Guides user to write & photograph Page 1 (79 cells: A-Z, a-z, 0-9, 17 symbols — zero alts)
+  plus Page 2 (practice sentences & 2 paragraphs for rich writing training)
 - Extracts transparent glyphs into data/user_glyphs/ with live rounded preview & zoom
-- Accepts PDFs / photos containing the user's writings (data/raw_assignments/)
-- Exposes Option B PaddleOCR + TrOCR dataset prep and DiffusionPen fine-tuning
+- Custom Variations Studio: draw or upload variations for ANY letter OR ANY whole word
+- Option B cards stay completely hidden until Option B is downloaded or enabled in Settings
 """
 
 from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
+    QButtonGroup,
     QComboBox,
     QFileDialog,
     QFrame,
@@ -25,11 +27,12 @@ from PySide6.QtWidgets import (
 )
 
 from gui.backend import AppBackend, EnvStatus
-from gui.theme import Palette
+from gui.theme import MONO_FONT, Palette
 from gui.widgets import (
     AnimatedButton,
     AnimatedToggle,
     CardFrame,
+    DrawingPadWidget,
     ImagePreviewCard,
     SmoothScrollPage,
     open_path_in_os,
@@ -37,14 +40,16 @@ from gui.widgets import (
 
 
 class CollectHandwritingView(SmoothScrollPage):
-    """Unified collection, calibration extraction, and Option B training studio."""
+    """Unified collection, calibration extraction, custom variations, and conditional Option B studio."""
 
     def __init__(self, backend: AppBackend, app_ctrl, parent=None):
         super().__init__(parent)
         self.backend = backend
         self.app = app_ctrl
         self._raw_paths: list[Path] = []
+        self._var_entries: list[tuple[str, str, Path]] = []
         self._ink_mode = "original"
+        self._var_mode = "char"
         self._build_ui()
 
     def _find_default_sheet_photo(self) -> str:
@@ -60,7 +65,7 @@ class CollectHandwritingView(SmoothScrollPage):
 
         # Top header
         hdr = QHBoxLayout()
-        t = QLabel("Step 1: Your Handwriting Samples & Training")
+        t = QLabel("Step 1: Your Handwriting Samples & Variations")
         t.setObjectName("PageTitle")
         hdr.addWidget(t)
         hdr.addStretch(1)
@@ -69,45 +74,42 @@ class CollectHandwritingView(SmoothScrollPage):
         hdr.addWidget(nxt)
         lay.addLayout(hdr)
 
-        # Checklist Banner
+        # Checklist Banner (dynamically reflects active engines)
         tip = QFrame()
         tip.setObjectName("BannerYellow")
         tl = QVBoxLayout(tip)
         tl.setContentsMargins(18, 14, 18, 14)
         tl.setSpacing(6)
-        tt = QLabel("WHAT TO PHOTOGRAPH OR UPLOAD")
+        tt = QLabel("WHAT TO WRITE & UPLOAD")
         tt.setStyleSheet(f"color: {Palette.YELLOW}; font-weight: 700; font-size: 10pt; background: transparent;")
         tl.addWidget(tt)
-        tb = QLabel(
-            "1. Character Calibration Photo (Option A — Required for Notebook Renderer): Print or copy cleanly onto paper and take "
-            "1 overhead photo containing A to Z, a to z, 0 to 9, punctuation (+ - = / . , ! ? : ; \" '), and optional alternate letter styles "
-            "inside the boxes with all 4 black corner squares visible.\n"
-            "2. PDFs / Photos of Your Writings (Optional / Option B): Add PDFs or 5-10 photos of your handwritten pages (~250-500 words) "
-            "below to extract word crops or fine-tune DiffusionPen."
-        )
-        tb.setWordWrap(True)
-        tb.setStyleSheet(f"color: {Palette.FOREGROUND}; line-height: 145%; background: transparent;")
-        tl.addWidget(tb)
+        self.tip_body = QLabel("")
+        self.tip_body.setWordWrap(True)
+        self.tip_body.setStyleSheet(f"color: {Palette.FOREGROUND}; line-height: 145%; background: transparent;")
+        tl.addWidget(self.tip_body)
         lay.addWidget(tip)
 
-        # Top Split: Option A Calibration Card + Preview Card
-        split = QHBoxLayout()
+        # Option A Top Split: Calibration Card + Preview Card
+        self.opt_a_split = QFrame()
+        self.opt_a_split.setStyleSheet("background: transparent;")
+        split = QHBoxLayout(self.opt_a_split)
+        split.setContentsMargins(0, 0, 0, 0)
         split.setSpacing(14)
 
         self.cal_card = CardFrame(
-            "Option A: A-Z, a-z, 0-9 & Symbols Calibration",
-            "Generate the 100-box A4 calibration sheet, fill it with your pen, then extract your glyphs from 1 photo.",
+            "Option A: 2-Page Calibration & Training Sheet",
+            "Page 1 extracts 79 core boxes (A-Z, a-z, 0-9, 17 symbols). Page 2 gives practice sentences & 2 paragraphs.",
             accent=Palette.CYAN,
             badge_text="CHECKING",
         )
 
-        self.glyph_summary_lbl = QLabel("Glyphs: 0  |  A-Z: 0  |  a-z/var: 0  |  0-9: 0  |  Sym: 0")
+        self.glyph_summary_lbl = QLabel("Glyphs: 0  |  A-Z: 0  |  a-z: 0  |  0-9: 0  |  Sym: 0  |  Words: 0")
         self.glyph_summary_lbl.setObjectName("MonoPill")
         self.cal_card.body_layout.addWidget(self.glyph_summary_lbl)
 
         row_sheet = QHBoxLayout()
         row_sheet.setSpacing(8)
-        b_create = AnimatedButton("1. Create 100-Box Calibration PDF", "cyan")
+        b_create = AnimatedButton("1. Create 2-Page Calibration PDF", "cyan")
         b_create.clicked.connect(self._create_calibration_sheet)
         b_open_sheet = AnimatedButton("Open Sheet PDF", "outline_cyan")
         b_open_sheet.clicked.connect(lambda: self._open_or_warn(self.backend.workspace / "output_pages" / "Handwriting_Calibration_Sheet.pdf"))
@@ -116,7 +118,7 @@ class CollectHandwritingView(SmoothScrollPage):
         row_sheet.addStretch(1)
         self.cal_card.body_layout.addLayout(row_sheet)
 
-        p_lbl = QLabel("2. Filled Calibration Sheet Photo (.jpg / .png with A-Z, a-z, 0-9 & 4 corner squares):")
+        p_lbl = QLabel("2. Filled Page 1 Sheet Photo (.jpg / .png with A-Z, a-z, 0-9, symbols & 4 corner squares):")
         p_lbl.setWordWrap(True)
         p_lbl.setStyleSheet("background: transparent;")
         self.cal_card.body_layout.addWidget(p_lbl)
@@ -124,7 +126,7 @@ class CollectHandwritingView(SmoothScrollPage):
         row_pick = QHBoxLayout()
         row_pick.setSpacing(8)
         self.sheet_entry = QLineEdit(self._find_default_sheet_photo())
-        self.sheet_entry.setPlaceholderText("Select or drop photo path (e.g. glyph_sheet.jpg)...")
+        self.sheet_entry.setPlaceholderText("Select or drop Page 1 calibration photo...")
         b_browse = AnimatedButton("Browse Photo...", "secondary")
         b_browse.clicked.connect(self._browse_sheet_photo)
         row_pick.addWidget(self.sheet_entry, 1)
@@ -133,7 +135,7 @@ class CollectHandwritingView(SmoothScrollPage):
 
         row_ink = QHBoxLayout()
         row_ink.setSpacing(12)
-        ik_lbl = QLabel("Ink Mode:")
+        ik_lbl = QLabel("Extract Mode:")
         ik_lbl.setStyleSheet("font-weight: 600; background: transparent;")
         row_ink.addWidget(ik_lbl)
         for val, lbl_txt in [("original", "Original Pen"), ("blue", "Blue Ballpoint"), ("black", "Black Ink")]:
@@ -146,7 +148,7 @@ class CollectHandwritingView(SmoothScrollPage):
 
         row_act = QHBoxLayout()
         row_act.setSpacing(8)
-        b_ext = AnimatedButton("3. Extract Glyphs Into Bank", "success")
+        b_ext = AnimatedButton("3. Extract 79 Glyphs Into Bank", "success")
         b_ext.clicked.connect(self._extract_glyphs)
         b_grid = AnimatedButton("Preview Extracted Grid", "outline_cyan")
         b_grid.clicked.connect(self._show_extracted_preview)
@@ -155,20 +157,113 @@ class CollectHandwritingView(SmoothScrollPage):
         row_act.addStretch(1)
         self.cal_card.body_layout.addLayout(row_act)
 
-        b_spec = AnimatedButton("Optional: Generate 2-Page Copy Reference PDF", "outline_purple")
+        b_spec = AnimatedButton("Optional: Generate 2-Page Visual Copy Guide PDF", "outline_purple")
         b_spec.clicked.connect(self._generate_specimen_pdf)
         self.cal_card.body_layout.addWidget(b_spec, 0, Qt.AlignmentFlag.AlignLeft)
 
         split.addWidget(self.cal_card, 5)
-
         self.glyph_preview = ImagePreviewCard("Glyph / Sheet Preview", min_height=340)
         split.addWidget(self.glyph_preview, 4)
-        lay.addLayout(split)
+        lay.addWidget(self.opt_a_split)
 
-        # User Writing PDFs + Option B Trainer Card
+        # Custom Letter & Whole-Word Variations Studio (for Option A)
+        self.var_card = CardFrame(
+            "Custom Letter & Whole-Word Variations Studio",
+            "Add multiple handwriting variants for any letter (e.g. r, g, a, T) OR any whole word (e.g. the, and, algorithm).",
+            accent=Palette.PURPLE,
+            badge_text="0 CUSTOM",
+        )
+        var_split = QHBoxLayout()
+        var_split.setSpacing(14)
+
+        v_left = QVBoxLayout()
+        v_left.setSpacing(8)
+
+        mode_row = QHBoxLayout()
+        mode_row.setSpacing(10)
+        self._var_btn_grp = QButtonGroup(self)
+        rb_char = QRadioButton("Single Character Variant")
+        rb_word = QRadioButton("Whole Word Variant")
+        rb_char.setChecked(True)
+        self._var_btn_grp.addButton(rb_char)
+        self._var_btn_grp.addButton(rb_word)
+        rb_char.toggled.connect(lambda on: on and self._set_var_mode("char"))
+        rb_word.toggled.connect(lambda on: on and self._set_var_mode("word"))
+        mode_row.addWidget(rb_char)
+        mode_row.addWidget(rb_word)
+        mode_row.addStretch(1)
+        v_left.addLayout(mode_row)
+
+        target_row = QHBoxLayout()
+        target_row.setSpacing(8)
+        self.var_target_lbl = QLabel("Character:")
+        self.var_target_lbl.setStyleSheet(f"color: {Palette.CYAN}; font-weight: 600; background: transparent;")
+        self.var_target_e = QLineEdit("r")
+        self.var_target_e.setMaxLength(1)
+        self.var_target_e.setPlaceholderText("Single letter/symbol (e.g. r, g, A, &)")
+        target_row.addWidget(self.var_target_lbl)
+        target_row.addWidget(self.var_target_e, 1)
+
+        pen_w_lbl = QLabel("Stroke:")
+        pen_w_lbl.setStyleSheet("font-size: 9pt; background: transparent;")
+        target_row.addWidget(pen_w_lbl)
+        for sz, lbl_s in [(3, "Fine"), (5, "Med"), (8, "Bold")]:
+            b_sz = AnimatedButton(lbl_s, "ghost", compact=True)
+            b_sz.clicked.connect(lambda _c=False, s=sz: self.sketch_pad.set_pen_width(s))
+            target_row.addWidget(b_sz)
+        v_left.addLayout(target_row)
+
+        self.sketch_pad = DrawingPadWidget(width=420, height=168)
+        v_left.addWidget(self.sketch_pad)
+
+        pad_btns = QHBoxLayout()
+        pad_btns.setSpacing(8)
+        b_save_pad = AnimatedButton("Save Drawn Variation", "success")
+        b_save_pad.clicked.connect(self._save_drawn_variation)
+        b_imp_var = AnimatedButton("Or Upload Ink Image...", "outline_cyan")
+        b_imp_var.clicked.connect(self._upload_variation_image)
+        b_undo = AnimatedButton("Undo", "secondary", compact=True)
+        b_undo.clicked.connect(self.sketch_pad.undo)
+        b_clr = AnimatedButton("Clear", "secondary", compact=True)
+        b_clr.clicked.connect(self.sketch_pad.clear)
+        pad_btns.addWidget(b_save_pad)
+        pad_btns.addWidget(b_imp_var)
+        pad_btns.addStretch(1)
+        pad_btns.addWidget(b_undo)
+        pad_btns.addWidget(b_clr)
+        v_left.addLayout(pad_btns)
+        var_split.addLayout(v_left, 5)
+
+        v_right = QVBoxLayout()
+        v_right.setSpacing(8)
+        vl_hdr = QLabel("Saved Custom Variations (Automatically Mixed During Rendering)")
+        vl_hdr.setStyleSheet(f"color: {Palette.YELLOW}; font-size: 9pt; font-weight: 600; background: transparent;")
+        v_right.addWidget(vl_hdr)
+
+        self.var_list = QListWidget()
+        self.var_list.setFixedHeight(198)
+        self.var_list.currentRowChanged.connect(self._on_var_selected)
+        v_right.addWidget(self.var_list)
+
+        vr_btns = QHBoxLayout()
+        vr_btns.setSpacing(8)
+        b_del_var = AnimatedButton("Delete Selected Variation", "danger", compact=True)
+        b_del_var.clicked.connect(self._delete_selected_variation)
+        b_open_words = AnimatedButton("Open Glyphs Folder", "outline_purple", compact=True)
+        b_open_words.clicked.connect(lambda: open_path_in_os(self.backend.workspace / "data" / "user_glyphs"))
+        vr_btns.addWidget(b_del_var)
+        vr_btns.addWidget(b_open_words)
+        vr_btns.addStretch(1)
+        v_right.addLayout(vr_btns)
+        var_split.addLayout(v_right, 4)
+
+        self.var_card.body_layout.addLayout(var_split)
+        lay.addWidget(self.var_card)
+
+        # User Writing PDFs + Option B Trainer Card (HIDDEN unless Option B is installed/active)
         self.raw_card = CardFrame(
-            "Your Writing PDFs & Handwritten Assignment Photos (data/raw_assignments/)",
-            "Upload PDFs or photos of your handwritten assignments here. Used by Option B dataset extraction.",
+            "Option B: Your Writing PDFs & DiffusionPen Training (data/raw_assignments/)",
+            "Upload many handwritten pages (~250–800+ words), auto-crop words with TrOCR, and fine-tune DiffusionPen.",
             accent=Palette.ORANGE,
             badge_text="0 FILES",
         )
@@ -200,7 +295,6 @@ class CollectHandwritingView(SmoothScrollPage):
         b_row = QHBoxLayout()
         b_row.setSpacing(12)
 
-        # Prep Dataset
         prep_box = QFrame()
         prep_box.setObjectName("SubPanel")
         pl = QVBoxLayout(prep_box)
@@ -237,7 +331,6 @@ class CollectHandwritingView(SmoothScrollPage):
         pl.addWidget(b_prep, 0, Qt.AlignmentFlag.AlignLeft)
         b_row.addWidget(prep_box, 1)
 
-        # Fine Tune
         ft_box = QFrame()
         ft_box.setObjectName("SubPanel")
         fl = QVBoxLayout(ft_box)
@@ -290,26 +383,104 @@ class CollectHandwritingView(SmoothScrollPage):
         grid.addWidget(lbl, r, c)
         grid.addWidget(widget, r, c + 1)
 
+    def _set_var_mode(self, mode: str):
+        self._var_mode = mode
+        if mode == "char":
+            self.var_target_lbl.setText("Character:")
+            self.var_target_e.setMaxLength(1)
+            if len(self.var_target_e.text()) > 1 or not self.var_target_e.text():
+                self.var_target_e.setText("r")
+            self.var_target_e.setPlaceholderText("Single letter/symbol (e.g. r, g, A, &)")
+        else:
+            self.var_target_lbl.setText("Whole Word:")
+            self.var_target_e.setMaxLength(40)
+            if len(self.var_target_e.text()) <= 1:
+                self.var_target_e.setText("the")
+            self.var_target_e.setPlaceholderText("Any word (e.g. the, and, algorithm)")
+
+    def _save_drawn_variation(self):
+        if not self.sketch_pad.has_ink():
+            QMessageBox.information(self, "Nothing Drawn", "Write on the white sketch pad first (or click Upload Ink Image).")
+            return
+        target = self.var_target_e.text().strip()
+        if not target:
+            QMessageBox.warning(self, "Missing Label", "Enter the character or whole word you just wrote.")
+            return
+        try:
+            qimg = self.sketch_pad.to_qimage(scale=2)
+            if self._var_mode == "char":
+                saved = self.backend.save_char_variation(target[0], qimg)
+            else:
+                saved = self.backend.save_word_variation(target, qimg)
+            self.app.append_log(f"[Variations] Saved {self._var_mode} variation for '{target}' -> {saved.name}")
+            self.sketch_pad.clear()
+            self.app.refresh_all_views()
+            self.glyph_preview.load_image(saved, f"Saved Variation: {saved.name}")
+        except Exception as exc:
+            QMessageBox.critical(self, "Save Failed", f"Could not save variation:\n{exc}")
+
+    def _upload_variation_image(self):
+        target = self.var_target_e.text().strip()
+        if not target:
+            QMessageBox.warning(self, "Missing Label", "Enter the target character or whole word first.")
+            return
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            f"Select Ink Image for '{target}'",
+            str(self.backend.workspace),
+            "Images (*.png *.jpg *.jpeg *.bmp *.webp);;All Files (*.*)",
+        )
+        if not path:
+            return
+        try:
+            if self._var_mode == "char":
+                saved = self.backend.save_char_variation(target[0], Path(path))
+            else:
+                saved = self.backend.save_word_variation(target, Path(path))
+            self.app.append_log(f"[Variations] Imported {self._var_mode} variation for '{target}' -> {saved.name}")
+            self.app.refresh_all_views()
+            self.glyph_preview.load_image(saved, f"Saved Variation: {saved.name}")
+        except Exception as exc:
+            QMessageBox.critical(self, "Import Failed", f"Could not extract ink from image:\n{exc}")
+
+    def _on_var_selected(self, row: int):
+        if 0 <= row < len(self._var_entries):
+            disp, kind, p = self._var_entries[row]
+            if p.exists():
+                self.glyph_preview.load_image(p, disp)
+
+    def _delete_selected_variation(self):
+        row = self.var_list.currentRow()
+        if not (0 <= row < len(self._var_entries)):
+            return
+        disp, _kind, p = self._var_entries[row]
+        if QMessageBox.question(self, "Delete Variation", f"Remove saved variation:\n{disp}?") == QMessageBox.StandardButton.Yes:
+            self.backend.delete_custom_variation(p)
+            self.app.refresh_all_views()
+
     def _create_calibration_sheet(self):
         out_pdf = self.backend.workspace / "output_pages" / "Handwriting_Calibration_Sheet.pdf"
 
         def done(rc):
             if rc == 0 and out_pdf.exists():
-                self.app.append_log(f"[Info] Print {out_pdf}, fill A-Z / a-z / 0-9 & symbols, and photograph all 4 corner squares.")
+                self.app.append_log(
+                    f"[Info] Print {out_pdf}: Page 1 has 79 core boxes (A-Z, a-z, 0-9, 17 symbols). "
+                    "Page 2 has practice sentences & 2 paragraphs you can copy onto paper."
+                )
                 open_path_in_os(out_pdf)
             self.app.refresh_all_views()
 
-        self.app.run_background_task("Create 100-Box Calibration Sheet", lambda log: self.backend.run_script("setup_glyphs.py", ["--create_sheet"], log), done)
+        self.app.run_background_task("Create 2-Page Calibration PDF", lambda log: self.backend.run_script("setup_glyphs.py", ["--create_sheet"], log), done)
 
     def _browse_sheet_photo(self):
         path, _ = QFileDialog.getOpenFileName(
             self,
-            "Select Filled Calibration Sheet Photo (A-Z, a-z, 0-9)",
+            "Select Filled Calibration Sheet Photo (Page 1)",
             str(self.backend.workspace / "data" / "raw_assignments"),
             "Images (*.jpg *.jpeg *.png *.bmp *.tiff *.webp);;All Files (*.*)",
         )
         if path:
-            imported = self.backend.import_files_to([path], "data/raw_assignments")
+            imported = self.backend.import_files_to([path], "data/raw_assignments", unique=True)
             if imported:
                 self.sheet_entry.setText(str(imported[0]))
                 self.glyph_preview.load_image(imported[0])
@@ -340,14 +511,16 @@ class CollectHandwritingView(SmoothScrollPage):
             self.glyph_preview.set_empty_message("No extracted_glyphs_preview.png yet.\nRun Extract Glyphs after selecting your calibration photo.")
 
     def _generate_specimen_pdf(self):
-        out_pdf = self.backend.workspace / "output_pages" / "DSA_Handwriting_Specimen_Guide.pdf"
+        out_pdf = self.backend.workspace / "output_pages" / "Handwriting_Visual_Guide.pdf"
+        legacy_pdf = self.backend.workspace / "output_pages" / "DSA_Handwriting_Specimen_Guide.pdf"
 
         def done(rc):
-            if rc == 0 and out_pdf.exists():
-                open_path_in_os(out_pdf)
+            target = out_pdf if out_pdf.exists() else legacy_pdf
+            if rc == 0 and target.exists():
+                open_path_in_os(target)
             self.app.refresh_all_views()
 
-        self.app.run_background_task("Generate 2-Page DSA Copy Reference PDF", lambda log: self.backend.run_script("generate_specimen_pdf.py", [], log), done)
+        self.app.run_background_task("Generate 2-Page Visual Copy Guide PDF", lambda log: self.backend.run_script("generate_specimen_pdf.py", [], log), done)
 
     def _add_raw_writings(self):
         paths, _ = QFileDialog.getOpenFileNames(
@@ -357,7 +530,7 @@ class CollectHandwritingView(SmoothScrollPage):
             "PDFs & Images (*.pdf *.jpg *.jpeg *.png *.bmp *.tiff *.webp);;All Files (*.*)",
         )
         if paths:
-            self.backend.import_files_to(paths, "data/raw_assignments")
+            self.backend.import_files_to(paths, "data/raw_assignments", unique=True)
             self.app.refresh_all_views()
 
     def _remove_selected_raw(self):
@@ -416,9 +589,30 @@ class CollectHandwritingView(SmoothScrollPage):
             QMessageBox.information(self, "Not Generated Yet", f"Click Create first to generate:\n{p}")
 
     def refresh_status(self, env: EnvStatus):
+        # Single-option dynamic visibility
+        self.opt_a_split.setVisible(env.show_option_a)
+        self.var_card.setVisible(env.show_option_a)
+        self.raw_card.setVisible(env.show_option_b)
+
+        parts = []
+        if env.show_option_a:
+            parts.append(
+                "• Page 1 (79 Boxes): Print or copy cleanly onto paper and take 1 overhead photo of A–Z, a–z, 0–9, "
+                "and 17 punctuation symbols with all 4 corner squares visible.\n"
+                "• Page 2 (Sentences & Paragraphs): Copy the practice sentences and 2 training paragraphs onto paper when you want natural training writing samples.\n"
+                "• Custom Variations: Use the Sketch Pad or upload images below to add multiple variations for ANY letter or whole word."
+            )
+        if env.show_option_b:
+            parts.append(
+                "• Option B Training Data: Add PDFs or 5–15+ pages of your handwritten pages (~250–800+ words) below "
+                "to auto-crop words with TrOCR and fine-tune DiffusionPen."
+            )
+        self.tip_body.setText("\n".join(parts))
+
         gc = env.glyph_counts
         self.glyph_summary_lbl.setText(
-            f"Glyphs: {env.total_glyphs}  |  A-Z: {gc.get('upper', 0)}  |  a-z/var: {gc.get('lower', 0)}  |  0-9: {gc.get('digits', 0)}  |  Sym: {gc.get('symbols', 0)}"
+            f"Glyphs: {env.total_glyphs}  |  A-Z: {gc.get('upper', 0)}  |  a-z: {gc.get('lower', 0)}  |  "
+            f"0-9: {gc.get('digits', 0)}  |  Sym: {gc.get('symbols', 0)}  |  Words: {env.custom_word_count}"
         )
         if self.cal_card.badge:
             if env.total_glyphs >= 50:
@@ -440,6 +634,13 @@ class CollectHandwritingView(SmoothScrollPage):
             elif self.sheet_entry.text().strip() and Path(self.sheet_entry.text().strip()).exists():
                 self.glyph_preview.load_image(Path(self.sheet_entry.text().strip()))
 
+        self._var_entries = self.backend.list_custom_variations()
+        self.var_list.clear()
+        for disp, _kind, _p in self._var_entries:
+            self.var_list.addItem(QListWidgetItem(disp))
+        if self.var_card.badge:
+            self.var_card.badge.update_badge(f"{len(self._var_entries)} CUSTOM", "purple" if self._var_entries else "muted")
+
         self._raw_paths = self.backend.list_raw_assignment_files()
         self.raw_list.clear()
         for p in self._raw_paths:
@@ -458,5 +659,5 @@ class CollectHandwritingView(SmoothScrollPage):
             )
             self.optb_notice.setStyleSheet(f"color: {Palette.GREEN};")
         else:
-            self.optb_notice.setText("Option B packages/weights aren't fully downloaded yet. You can still upload writing PDFs here and download Option B in Settings.")
+            self.optb_notice.setText("Option B packages/weights aren't fully downloaded yet. Open Settings to finish downloading Option B.")
             self.optb_notice.setStyleSheet(f"color: {Palette.ORANGE};")

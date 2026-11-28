@@ -3,20 +3,17 @@
 setup_glyphs.py
 
 Personal Handwriting Calibration Sheet Generator & Automatic Glyph Extractor.
-Allows any user to set up their personal handwriting library (data/user_glyphs/)
-in minutes using a single printable 1-page grid sheet and a smartphone photo.
-
-Usage:
-  1. Generate printable A4 calibration sheet:
-       python setup_glyphs.py --create_sheet
-  2. Print or trace onto lined/plain paper, fill the boxes with your normal pen,
-     photograph flat overhead, and extract every character automatically:
-       python setup_glyphs.py --extract path/to/photo.jpg
+Generates a 2-page printable A4 PDF:
+  - Page 1: Clean 79-box character grid (A-Z, a-z, 0-9, 17 symbols) with 4 corner
+    registration squares for fast 1-photo automatic extraction (no clutter).
+  - Page 2: Guided sentences & 2 training paragraphs to write on paper for natural
+    flow / Option B neural fine-tuning or custom word variation capture.
 """
 
 import argparse
 import shutil
 from pathlib import Path
+
 import cv2
 import matplotlib.patches as patches
 import matplotlib.pyplot as plt
@@ -42,14 +39,14 @@ FIDUCIAL_CENTERS = np.array([
     [140.0, 3368.0],   # Bottom-Left
 ], dtype=np.float32)
 
-# Grid Geometry in Canonical Pixel Coordinates (10 rows x 10 cols = 100 boxes)
-GRID_X0 = 245
-GRID_Y0 = 405
+# Grid Geometry on Page 1 (8 rows x 10 cols = 79 core character boxes)
+GRID_X0 = 235
+GRID_Y0 = 425
 COLS = 10
-BOX_W = 180
-BOX_H = 180
-COL_GAP = 21
-ROW_GAP = 96
+BOX_W = 186
+BOX_H = 196
+COL_GAP = 16
+ROW_GAP = 114
 
 SYMBOL_SPECS = [
     ("+", "symbols", "plus", "+"),
@@ -71,33 +68,30 @@ SYMBOL_SPECS = [
     ("'", "symbols", "squote", "'"),
 ]
 
-VARIANT_SPECS = [
-    ("r (print)", "lower", "r_print", "r_print"),
-    ("r (hook)", "lower", "r_hook", "r_hook"),
-    ("r (cursive)", "lower", "r_cursive", "r_curv"),
-    ("a (alt)", "lower", "a_1", "a alt"),
-    ("e (alt)", "lower", "e_1", "e alt"),
-    ("o (alt)", "lower", "o_1", "o alt"),
-    ("s (alt)", "lower", "s_1", "s alt"),
-    ("t (alt)", "lower", "t_1", "t alt"),
-    ("w (alt)", "lower", "w_1", "w alt"),
-    ("l (alt)", "lower", "l_1", "l alt"),
-    ("n (alt)", "lower", "n_1", "n alt"),
-    ("i (alt)", "lower", "i_1", "i alt"),
-    ("h (alt)", "lower", "h_1", "h alt"),
-    ("c (alt)", "lower", "c_1", "c alt"),
-    ("u (alt)", "lower", "u_1", "u alt"),
-    ("m (alt)", "lower", "m_1", "m alt"),
-    ("p (alt)", "lower", "p_1", "p alt"),
-    ("d (alt)", "lower", "d_1", "d alt"),
-    ("g (alt)", "lower", "g_1", "g alt"),
-    ("y (alt)", "lower", "y_1", "y alt"),
-    ("k (alt)", "lower", "k_1", "k alt"),
+TRAINING_SENTENCES = [
+    "1. The quick brown fox jumps calmly over five dozen lazy sleepy dogs near 108 pine trees.",
+    "2. Pack my box with five dozen liquor jugs; keen wizards verify every curve, loop & slant!",
+    "3. Compute 45 + 18 = 63 (or 75% of 120) cleanly on lined sheets before grading at 09:30 AM.",
+    "4. Repeated letters like book, letter, smooth, bubble, and street reveal natural variation.",
 ]
+
+TRAINING_PARAGRAPH_1 = (
+    "Every person holds a distinct rhythm on paper: slight forward tilt, subtle spacing drift across "
+    "longer thoughts, and natural curves joining common pairs like th, he, in, re, an, and st. "
+    "Write this paragraph at your normal student speed so the model learns authentic word proportions, "
+    "baseline flow, descender tails (g, j, p, q, y), and realistic spacing between everyday words."
+)
+
+TRAINING_PARAGRAPH_2 = (
+    "In computer vision and algorithmic problem solving (2026), graphs model networks with weighted edges "
+    "such as A -> B (4) and C -> D (1), while balanced trees keep search runtime near O(log n). "
+    "Compare runtime, memory, and accuracy across trials #1-#5: \"Clean inputs yield reliable results; "
+    "steady handwriting keeps notes readable.\""
+)
 
 
 def build_calibration_cells() -> list:
-    """Returns ordered list of (display_label, subdir, file_stem, short_tag)."""
+    """Returns ordered list of 79 core cells: A-Z, a-z, 0-9, and 17 symbols (no hardcoded alts)."""
     cells = []
     for ch in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
         cells.append((ch, "upper", ch, ch))
@@ -106,8 +100,6 @@ def build_calibration_cells() -> list:
     for d in "0123456789":
         cells.append((d, "digits", d, d))
     for disp, sub, stem, tag in SYMBOL_SPECS:
-        cells.append((disp, sub, stem, tag))
-    for disp, sub, stem, tag in VARIANT_SPECS:
         cells.append((disp, sub, stem, tag))
     return cells
 
@@ -121,63 +113,101 @@ def get_cell_rect(idx: int) -> tuple:
     return bx, by, BOX_W, BOX_H
 
 
-def create_calibration_sheet(out_pdf: Path):
-    """Generates a printable A4 calibration PDF with 4 corner alignment squares."""
-    out_pdf.parent.mkdir(parents=True, exist_ok=True)
+def _draw_page_1_grid(pdf: PdfPages):
     cells = build_calibration_cells()
-
     fig = plt.figure(figsize=(CANON_W / 300.0, CANON_H / 300.0), dpi=300)
     ax = fig.add_axes([0, 0, 1, 1])
     ax.set_xlim(0, CANON_W)
-    ax.set_ylim(CANON_H, 0)  # Top-down pixel space
+    ax.set_ylim(CANON_H, 0)
     ax.axis("off")
 
-    # 4 corner black square registration markers
     half = FIDUCIAL_SIZE / 2.0
     for cx, cy in FIDUCIAL_CENTERS:
-        ax.add_patch(patches.Rectangle((cx - half, cy - half), FIDUCIAL_SIZE, FIDUCIAL_SIZE,
-                                       facecolor="black", edgecolor="black", linewidth=0))
+        ax.add_patch(patches.Rectangle((cx - half, cy - half), FIDUCIAL_SIZE, FIDUCIAL_SIZE, facecolor="black", linewidth=0))
 
-    # Header instructions (kept cleanly inset from corner fiducials)
     ax.text(CANON_W / 2.0, 145, "HANDWRITING AUTOMATOR - GLYPH CALIBRATION SHEET",
             fontsize=14.5, fontweight="bold", color="#0F172A", ha="center", va="center")
     ax.text(CANON_W / 2.0, 225,
-            "Write each character naturally inside its box using your normal pen (stay clear of box edges).\n"
-            "Keep all 4 black corner squares visible when taking a flat overhead photo.",
+            "Page 1 of 2: Write each character cleanly inside its box with your normal pen (avoid touching edges).\n"
+            "Keep all 4 solid black corner squares visible when taking a flat overhead photo.",
             fontsize=8.5, color="#334155", ha="center", va="center", linespacing=1.45)
 
-    ax.text(GRID_X0, 345, f"Total Boxes: {len(cells)} (A-Z, a-z, 0-9, Punctuation, & Multi-Variant Styles)",
+    ax.text(GRID_X0, 355, f"Core Character Set: {len(cells)} Boxes (A-Z, a-z, 0-9, & 17 Punctuation Symbols)",
             fontsize=9.0, fontweight="bold", color="#1E40AF", ha="left", va="center")
 
-    # Draw grid cells
     for idx, (disp, sub, stem, tag) in enumerate(cells):
         bx, by, bw, bh = get_cell_rect(idx)
-
-        # Very pale border so empty boxes are completely ignored during extraction
-        ax.add_patch(patches.Rectangle((bx, by), bw, bh, fill=False,
-                                       edgecolor="#E4E9F0", linewidth=0.9))
-
-        # Faint baseline guide inside box (68% height)
+        ax.add_patch(patches.Rectangle((bx, by), bw, bh, fill=False, edgecolor="#DCE3EC", linewidth=1.0))
         base_y = by + int(bh * 0.68)
-        ax.plot([bx + 14, bx + bw - 14], [base_y, base_y], color="#EEF2F6",
-                linewidth=0.75, linestyle="--")
+        ax.plot([bx + 14, bx + bw - 14], [base_y, base_y], color="#EEF2F6", linewidth=0.8, linestyle="--")
+        ax.text(bx + bw / 2.0, by + bh + 38, disp, fontsize=10.0, fontweight="bold", color="#334155", ha="center", va="center")
 
-        # Label below box
-        label_color = "#1D4ED8" if sub == "lower" and "_" in stem else "#334155"
-        ax.text(bx + bw / 2.0, by + bh + 34, disp, fontsize=9.5, fontweight="bold",
-                color=label_color, ha="center", va="center")
+    ax.text(CANON_W / 2.0, 3075,
+            "Want extra variations for specific letters or whole words? Add them anytime inside Step 1 -> Custom Variations in the app!\n"
+            "See Page 2 for natural sentences & paragraphs you can write on paper to improve AI training.",
+            fontsize=8.2, color="#475569", ha="center", va="center", linespacing=1.5)
 
-    with PdfPages(str(out_pdf)) as pdf:
-        pdf.savefig(fig, dpi=300)
+    pdf.savefig(fig, dpi=300)
     plt.close(fig)
-    print(f"[Success] Generated calibration sheet PDF ({len(cells)} cells): {out_pdf}")
+
+
+def _draw_page_2_paragraphs(pdf: PdfPages):
+    fig = plt.figure(figsize=(8.27, 11.69), dpi=300)  # A4 portrait (0..100 x 0..141.4 coord)
+    ax = fig.add_axes([0, 0, 1, 1])
+    ax.set_xlim(0, 100)
+    ax.set_ylim(0, 141.4)
+    ax.axis("off")
+
+    ax.add_patch(patches.Rectangle((5, 5), 90, 131.4, fill=False, edgecolor="#CBD5E1", linewidth=1.0))
+    ax.add_patch(patches.Rectangle((5, 127.0), 90, 9.4, fill=True, facecolor="#1E293B"))
+    ax.text(50, 132.8, "NATURAL WRITING SPECIMEN - SENTENCES & PARAGRAPHS", color="white",
+            fontsize=12.5, fontweight="bold", ha="center", va="center")
+    ax.text(50, 129.0, "Page 2 of 2: Copy onto lined notebook paper (or the guide lines below) to train the AI",
+            color="#94A3B8", fontsize=8.3, ha="center", va="center")
+
+    # Section 1: Practice Sentences
+    ax.text(8, 122.0, "1. Pangram & Character-Pair Sentences", color="#1E3A8A", fontsize=10.5, fontweight="bold")
+    ax.add_patch(patches.FancyBboxPatch((8, 97.5), 84, 22.0, boxstyle="round,pad=0.8",
+                                        facecolor="#F8FAFC", edgecolor="#CBD5E1", linewidth=0.9))
+    sent_text = "\n".join(TRAINING_SENTENCES)
+    ax.text(10, 117.5, sent_text, color="#1E293B", fontsize=8.2, va="top", linespacing=1.65)
+
+    # Section 2: Paragraph 1
+    ax.text(8, 92.5, "2. Paragraph 1 - Natural Flow & Everyday Cursive Pairs", color="#1E3A8A", fontsize=10.5, fontweight="bold")
+    ax.add_patch(patches.FancyBboxPatch((8, 72.5), 84, 17.5, boxstyle="round,pad=0.8",
+                                        facecolor="#F8FAFC", edgecolor="#CBD5E1", linewidth=0.9))
+    import textwrap
+    p1_wrapped = textwrap.fill(TRAINING_PARAGRAPH_1, width=92)
+    ax.text(10, 88.2, p1_wrapped, color="#1E293B", fontsize=8.3, va="top", linespacing=1.55)
+
+    # Section 3: Paragraph 2
+    ax.text(8, 67.5, "3. Paragraph 2 - Structured Assignment & Notation Practice", color="#1E3A8A", fontsize=10.5, fontweight="bold")
+    ax.add_patch(patches.FancyBboxPatch((8, 47.5), 84, 17.5, boxstyle="round,pad=0.8",
+                                        facecolor="#F8FAFC", edgecolor="#CBD5E1", linewidth=0.9))
+    p2_wrapped = textwrap.fill(TRAINING_PARAGRAPH_2, width=92)
+    ax.text(10, 63.2, p2_wrapped, color="#1E293B", fontsize=8.3, va="top", linespacing=1.55)
+
+    # Section 4: Blank Lined Writing Area
+    ax.text(8, 42.5, "4. Quick Practice Lines (Or write everything on your own lined notebook & upload photos)",
+            color="#334155", fontsize=9.0, fontweight="bold")
+    for ly in [37.5, 32.0, 26.5, 21.0, 15.5, 10.0]:
+        ax.plot([8, 92], [ly, ly], color="#CBD5E1", linewidth=0.8)
+
+    pdf.savefig(fig, dpi=300)
+    plt.close(fig)
+
+
+def create_calibration_sheet(out_pdf: Path):
+    """Generates the 2-page printable A4 calibration PDF (79 character boxes + training sentences/paragraphs)."""
+    out_pdf.parent.mkdir(parents=True, exist_ok=True)
+    with PdfPages(str(out_pdf)) as pdf:
+        _draw_page_1_grid(pdf)
+        _draw_page_2_paragraphs(pdf)
+    print(f"[Success] Generated 2-page calibration sheet PDF ({len(build_calibration_cells())} character cells + sentences & 2 paragraphs): {out_pdf}")
 
 
 def _detect_fiducials(img_bgr: np.ndarray) -> np.ndarray:
-    """
-    Detects the 4 black square registration markers near the corners of the photographed sheet.
-    Returns ordered float32 array [TL, TR, BR, BL].
-    """
+    """Detects the 4 black square registration markers near corners. Returns [TL, TR, BR, BL]."""
     h, w = img_bgr.shape[:2]
     gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY)
     blur = cv2.GaussianBlur(gray, (5, 5), 0)
@@ -194,31 +224,21 @@ def _detect_fiducials(img_bgr: np.ndarray) -> np.ndarray:
             continue
         x, y, bw, bh = cv2.boundingRect(cnt)
         aspect = bw / float(max(1, bh))
-        rect_area = bw * bh
-        solidity = area / float(max(1, rect_area))
-        # Solid dark square check (excludes text characters)
+        solidity = area / float(max(1, bw * bh))
         if 0.72 <= aspect <= 1.38 and solidity >= 0.76:
             mean_intensity = float(np.mean(gray[y:y + bh, x:x + bw]))
             if mean_intensity > 85.0:
                 continue
             cx = x + bw / 2.0
             cy = y + bh / 2.0
-            in_left_or_right = (cx < w * 0.25) or (cx > w * 0.75)
-            in_top_or_bot = (cy < h * 0.25) or (cy > h * 0.75)
-            if in_left_or_right and in_top_or_bot:
+            if ((cx < w * 0.25) or (cx > w * 0.75)) and ((cy < h * 0.25) or (cy > h * 0.75)):
                 candidates.append((cx, cy, area))
 
     if len(candidates) < 4:
         return None
 
     pts = np.array([(c[0], c[1]) for c in candidates], dtype=np.float32)
-    # Assign corners closest to ideal image corners
-    corners = np.array([
-        [0.0, 0.0],
-        [float(w), 0.0],
-        [float(w), float(h)],
-        [0.0, float(h)],
-    ], dtype=np.float32)
+    corners = np.array([[0.0, 0.0], [float(w), 0.0], [float(w), float(h)], [0.0, float(h)]], dtype=np.float32)
 
     chosen = []
     used = set()
@@ -234,7 +254,7 @@ def _detect_fiducials(img_bgr: np.ndarray) -> np.ndarray:
 
 
 def _cell_to_rgba(crop_bgr: np.ndarray, ink_mode: str = "original") -> Image.Image:
-    """Strips paper background and light box guide lines, returning tight RGBA ink glyph."""
+    """Strips paper background and light guide lines, returning tight RGBA ink glyph."""
     gray = cv2.cvtColor(crop_bgr, cv2.COLOR_BGR2GRAY)
     rgb = cv2.cvtColor(crop_bgr, cv2.COLOR_BGR2RGB)
     h, w = gray.shape
@@ -242,11 +262,9 @@ def _cell_to_rgba(crop_bgr: np.ndarray, ink_mode: str = "original") -> Image.Ima
     paper_val = float(np.percentile(gray, 90))
     diff = np.maximum(0.0, paper_val - gray.astype(float))
 
-    # Pale gray guide lines/borders have low diff (<=32) vs pen ink (>45)
     alpha = np.clip((diff - 38.0) / 72.0 * 255.0, 0, 255).astype(np.uint8)
     alpha[alpha < 28] = 0
 
-    # Strip tiny isolated noise specks
     num_labels, labels, stats, _ = cv2.connectedComponentsWithStats((alpha > 20).astype(np.uint8))
     clean_mask = np.zeros_like(alpha, dtype=np.uint8)
     for i in range(1, num_labels):
@@ -283,9 +301,9 @@ def extract_glyphs_from_photo(
     photo_path: Path,
     glyph_dir: Path = DEFAULT_GLYPH_DIR,
     ink_mode: str = "original",
-    preview_out: Path = DEFAULT_PREVIEW_OUT
+    preview_out: Path = DEFAULT_PREVIEW_OUT,
 ) -> int:
-    """Warps photographed calibration sheet via corner fiducials and extracts all filled glyphs."""
+    """Warps photographed Page 1 calibration sheet via corner fiducials and extracts all filled glyphs."""
     if not photo_path.exists():
         raise FileNotFoundError(f"Photo not found: {photo_path}")
 
@@ -307,7 +325,7 @@ def extract_glyphs_from_photo(
 
     cells = build_calibration_cells()
     extracted = []
-    pad_in = 14  # Interior margin to ignore box borders completely
+    pad_in = 14
 
     for idx, (disp, sub, stem, tag) in enumerate(cells):
         bx, by, bw, bh = get_cell_rect(idx)
@@ -318,7 +336,6 @@ def extract_glyphs_from_photo(
             glyph.save(str(out_path))
             extracted.append((tag, glyph))
 
-    # Populate helpful symbol aliases automatically
     sym_dir = glyph_dir / "symbols"
     if (sym_dir / "dot.png").exists():
         shutil.copy2(str(sym_dir / "dot.png"), str(sym_dir / "bullet.png"))
@@ -330,12 +347,6 @@ def extract_glyphs_from_photo(
     if (sym_dir / "rparen.png").exists():
         shutil.copy2(str(sym_dir / "rparen.png"), str(sym_dir / "bracket_r.png"))
 
-    # Also ensure base lowercase 'r.png' exists if variants were provided
-    low_dir = glyph_dir / "lower"
-    if not (low_dir / "r.png").exists() and (low_dir / "r_print.png").exists():
-        shutil.copy2(str(low_dir / "r_print.png"), str(low_dir / "r.png"))
-
-    # Build visual preview sheet
     if extracted and preview_out is not None:
         preview_out.parent.mkdir(parents=True, exist_ok=True)
         cw, ch = 130, 120
@@ -366,11 +377,11 @@ def extract_glyphs_from_photo(
 def main():
     parser = argparse.ArgumentParser(description="Handwriting Calibration Sheet Generator & Glyph Extractor")
     parser.add_argument("--create_sheet", action="store_true",
-                        help="Generate printable Handwriting_Calibration_Sheet.pdf")
+                        help="Generate printable 2-page Handwriting_Calibration_Sheet.pdf")
     parser.add_argument("--sheet_out", type=str, default=str(DEFAULT_SHEET_OUT),
                         help="Output path for calibration sheet PDF")
     parser.add_argument("--extract", type=str, default=None,
-                        help="Path to filled calibration sheet photo (.jpg/.png) to extract glyphs from")
+                        help="Path to filled Page 1 calibration sheet photo (.jpg/.png) to extract glyphs")
     parser.add_argument("--glyph_dir", type=str, default=str(DEFAULT_GLYPH_DIR),
                         help="Destination folder for extracted glyphs (default: data/user_glyphs)")
     parser.add_argument("--ink", type=str, default="original", choices=["original", "blue", "black"],

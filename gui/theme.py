@@ -88,6 +88,11 @@ def build_stylesheet() -> str:
         border-right: 1px solid {Palette.BORDER};
     }}
 
+    QFrame#TopBar {{
+        background-color: {Palette.SIDEBAR};
+        border-bottom: 1px solid {Palette.BORDER};
+    }}
+
     QFrame#BannerYellow {{
         background-color: {Palette.SIDEBAR};
         border: 1px solid {Palette.YELLOW};

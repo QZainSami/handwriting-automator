@@ -26,6 +26,7 @@ from PySide6.QtGui import (
     QColor,
     QCursor,
     QFont,
+    QImage,
     QImageReader,
     QLinearGradient,
     QPainter,
@@ -35,6 +36,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
+    QColorDialog,
     QDialog,
     QFrame,
     QGraphicsOpacityEffect,
@@ -76,6 +78,9 @@ _SVG_ICONS = {
     "settings": '<circle cx="12" cy="12" r="3" stroke="{c}" stroke-width="2" fill="none"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" stroke="{c}" stroke-width="1.8" fill="none"/>',
     "folder": '<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" stroke="{c}" stroke-width="2" stroke-linejoin="round" fill="none"/>',
     "zoom": '<circle cx="11" cy="11" r="7" stroke="{c}" stroke-width="2" fill="none"/><line x1="21" y1="21" x2="16.65" y2="16.65" stroke="{c}" stroke-width="2" stroke-linecap="round"/><line x1="11" y1="8" x2="11" y2="14" stroke="{c}" stroke-width="2" stroke-linecap="round"/><line x1="8" y1="11" x2="14" y2="11" stroke="{c}" stroke-width="2" stroke-linecap="round"/>',
+    "menu": '<line x1="3" y1="6" x2="21" y2="6" stroke="{c}" stroke-width="2" stroke-linecap="round"/><line x1="3" y1="12" x2="21" y2="12" stroke="{c}" stroke-width="2" stroke-linecap="round"/><line x1="3" y1="18" x2="21" y2="18" stroke="{c}" stroke-width="2" stroke-linecap="round"/>',
+    "terminal": '<polyline points="4 17 10 11 4 5" stroke="{c}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/><line x1="12" y1="19" x2="20" y2="19" stroke="{c}" stroke-width="2" stroke-linecap="round"/>',
+    "sparkles": '<path d="M12 3l1.8 4.2L18 9l-4.2 1.8L12 15l-1.8-4.2L6 9l4.2-1.8L12 3z" stroke="{c}" stroke-width="1.8" stroke-linejoin="round" fill="none"/><path d="M19 15l1 2.2L22 18l-2 0.8L19 21l-1-2.2L16 18l2-0.8L19 15z" stroke="{c}" stroke-width="1.5" stroke-linejoin="round" fill="none"/>',
 }
 
 
@@ -432,7 +437,7 @@ class ShimmerProgressBar(QWidget):
 
 
 class SmoothScrollPage(QScrollArea):
-    """Clean vertical scroll page with transparent background and modern rounded scrollbar."""
+    """Clean vertical scroll page with transparent background and constrained width so cards never clip horizontally."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -440,11 +445,18 @@ class SmoothScrollPage(QScrollArea):
         self.setFrameShape(QFrame.Shape.NoFrame)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.container = QWidget()
+        self.container.setMinimumWidth(0)
         self.container.setStyleSheet(f"background-color: {Palette.BACKGROUND};")
         self.page_layout = QVBoxLayout(self.container)
-        self.page_layout.setContentsMargins(24, 16, 24, 16)
+        self.page_layout.setContentsMargins(20, 14, 20, 14)
         self.page_layout.setSpacing(12)
         self.setWidget(self.container)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        vw = self.viewport().width()
+        if vw > 200:
+            self.container.setMaximumWidth(vw)
 
 
 class AnimatedStackedWidget(QStackedWidget):
@@ -558,6 +570,8 @@ class _RoundedImageCanvas(QWidget):
         clip = QPainterPath()
         clip.addRoundedRect(target, 9, 9)
         painter.setClipPath(clip)
+        if self._pixmap.hasAlphaChannel():
+            painter.fillRect(target, QColor("#F5F2EA"))
         painter.drawPixmap(target.toRect(), scaled)
 
 
@@ -644,9 +658,10 @@ class ImagePreviewCard(QFrame):
         hdr.addWidget(self.title_lbl)
 
         self.meta_lbl = QLabel("")
+        self.meta_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.meta_lbl.setMinimumWidth(0)
         self.meta_lbl.setStyleSheet(f"color: {Palette.CYAN}; font-family: '{MONO_FONT}', monospace; font-size: 8.5pt; background: transparent;")
-        hdr.addWidget(self.meta_lbl)
-        hdr.addStretch(1)
+        hdr.addWidget(self.meta_lbl, 1)
 
         self.zoom_btn = AnimatedButton("Zoom", "ghost", compact=True)
         self.zoom_btn.clicked.connect(self._open_zoom)
@@ -843,3 +858,230 @@ class SlidingNavRail(QWidget):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self._move_pill(self._active_key, animate=False)
+
+
+class DrawingPadWidget(QWidget):
+    """Smooth anti-aliased handwriting sketch canvas for drawing custom letter/word variations."""
+
+    strokesChanged = Signal()
+
+    def __init__(self, width: int = 440, height: int = 190, parent=None):
+        super().__init__(parent)
+        self.setMinimumSize(width, height)
+        self.setFixedHeight(height)
+        self.setCursor(QCursor(Qt.CursorShape.CrossCursor))
+        self._strokes: list[tuple[int, list[QPoint]]] = []
+        self._active_pts: list[QPoint] = []
+        self._pen_width = 5
+
+    def set_pen_width(self, px: int):
+        self._pen_width = max(2, min(14, int(px)))
+
+    def has_ink(self) -> bool:
+        return bool(self._strokes or self._active_pts)
+
+    def clear(self):
+        self._strokes.clear()
+        self._active_pts.clear()
+        self.update()
+        self.strokesChanged.emit()
+
+    def undo(self):
+        if self._strokes:
+            self._strokes.pop()
+            self.update()
+            self.strokesChanged.emit()
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._active_pts = [event.position().toPoint()]
+            self.update()
+
+    def mouseMoveEvent(self, event):
+        if event.buttons() & Qt.MouseButton.LeftButton and self._active_pts:
+            pt = event.position().toPoint()
+            if (pt - self._active_pts[-1]).manhattanLength() >= 2:
+                self._active_pts.append(pt)
+                self.update()
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self._active_pts:
+            self._strokes.append((self._pen_width, list(self._active_pts)))
+            self._active_pts.clear()
+            self.update()
+            self.strokesChanged.emit()
+
+    def _draw_strokes(self, painter: QPainter, ink_color: QColor, scale_x: float = 1.0, scale_y: float = 1.0):
+        all_strokes = list(self._strokes)
+        if self._active_pts:
+            all_strokes.append((self._pen_width, self._active_pts))
+        for width, pts in all_strokes:
+            if not pts:
+                continue
+            pen = QPen(ink_color, max(1.5, width * scale_x))
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+            painter.setPen(pen)
+            if len(pts) == 1:
+                painter.drawPoint(int(pts[0].x() * scale_x), int(pts[0].y() * scale_y))
+            else:
+                path = QPainterPath()
+                path.moveTo(pts[0].x() * scale_x, pts[0].y() * scale_y)
+                for p in pts[1:]:
+                    path.lineTo(p.x() * scale_x, p.y() * scale_y)
+                painter.drawPath(path)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        r = QRectF(self.rect()).adjusted(1, 1, -1, -1)
+
+        clip = QPainterPath()
+        clip.addRoundedRect(r, 12, 12)
+        painter.setClipPath(clip)
+        painter.fillRect(r, QColor("#FAFAF6"))
+
+        # Subtle ruled guide lines (not exported in to_qimage)
+        baseline_y = int(self.height() * 0.72)
+        midline_y = int(self.height() * 0.44)
+        painter.setPen(QPen(QColor("#D8DEE9"), 1, Qt.PenStyle.DashLine))
+        painter.drawLine(14, midline_y, self.width() - 14, midline_y)
+        painter.setPen(QPen(QColor("#88A2CC"), 1.2, Qt.PenStyle.SolidLine))
+        painter.drawLine(14, baseline_y, self.width() - 14, baseline_y)
+
+        if not self.has_ink():
+            painter.setPen(QColor("#8B95AA"))
+            painter.setFont(QFont(UI_FONT, 10))
+            painter.drawText(r, Qt.AlignmentFlag.AlignCenter, "Write smoothly here with your mouse or stylus")
+
+        self._draw_strokes(painter, QColor("#152B78"))
+
+        painter.setClipping(False)
+        painter.setPen(QPen(QColor(Palette.PURPLE), 1.5))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRoundedRect(r, 12, 12)
+
+    def to_qimage(self, scale: int = 2) -> QImage:
+        """Render clean high-res strokes on pure white background for ink extraction."""
+        w = max(100, self.width() * scale)
+        h = max(60, self.height() * scale)
+        img = QImage(w, h, QImage.Format.Format_RGBA8888)
+        img.fill(QColor(255, 255, 255, 255))
+        painter = QPainter(img)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        self._draw_strokes(painter, QColor("#152B78"), scale_x=float(scale), scale_y=float(scale))
+        painter.end()
+        return img
+
+
+class PenColorSwatch(QWidget):
+    """Single circular ink swatch with smooth animated hover/selection ring."""
+
+    clicked = Signal(str)
+
+    def __init__(self, key: str, label: str, hex_color: str, is_original: bool = False, parent=None):
+        super().__init__(parent)
+        self.key = key
+        self.label = label
+        self.hex_color = hex_color
+        self.is_original = is_original
+        self._selected = False
+        self.setFixedSize(28, 28)
+        self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.setToolTip(label)
+
+    def set_selected(self, sel: bool):
+        self._selected = sel
+        self.update()
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit(self.key)
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        cx, cy = self.width() / 2.0, self.height() / 2.0
+
+        if self._selected:
+            p.setPen(QPen(QColor(Palette.CYAN), 2.2))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawEllipse(QRectF(2.0, 2.0, self.width() - 4, self.height() - 4))
+
+        inner_r = 8.0 if self._selected else 9.0
+        rect = QRectF(cx - inner_r, cy - inner_r, inner_r * 2, inner_r * 2)
+        if self.is_original:
+            grad = QLinearGradient(rect.topLeft(), rect.bottomRight())
+            grad.setColorAt(0.0, QColor("#193CD2"))
+            grad.setColorAt(0.5, QColor("#282A36"))
+            grad.setColorAt(1.0, QColor("#8B97BD"))
+            p.setBrush(grad)
+        else:
+            p.setBrush(QColor(self.hex_color))
+        p.setPen(QPen(QColor("#565B73"), 1))
+        p.drawEllipse(rect)
+
+
+class PenColorPicker(QWidget):
+    """Interactive pen ink color swatch strip + custom hex picker dialog."""
+
+    colorChanged = Signal(str)
+
+    PRESETS = [
+        ("original", "Original Scanned Ink", "#8B97BD", True),
+        ("blue", "Royal Ballpoint Blue", "#193CD2", False),
+        ("navy", "Deep Navy Blue", "#122264", False),
+        ("gel_blue", "Bright Gel Blue", "#1C5AE6", False),
+        ("black", "Jet Black Ballpoint", "#1C1E26", False),
+        ("red", "Red Grading Ink", "#C82328", False),
+        ("green", "Forest Green Ink", "#147A3C", False),
+        ("purple", "Violet Ink", "#6E23AA", False),
+    ]
+
+    def __init__(self, initial: str = "original", parent=None):
+        super().__init__(parent)
+        self._value = initial or "original"
+        self._swatches: dict[str, PenColorSwatch] = {}
+
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(4)
+
+        for key, label, hx, is_orig in self.PRESETS:
+            sw = PenColorSwatch(key, label, hx, is_original=is_orig, parent=self)
+            sw.clicked.connect(self.set_color)
+            lay.addWidget(sw)
+            self._swatches[key] = sw
+
+        self.custom_btn = AnimatedButton("Custom", "ghost", compact=True)
+        self.custom_btn.clicked.connect(self._pick_custom)
+        lay.addWidget(self.custom_btn)
+
+        self.active_lbl = QLabel("")
+        self.active_lbl.setMinimumWidth(0)
+        self.active_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.active_lbl.setStyleSheet(f"color: {Palette.CYAN}; font-family: '{MONO_FONT}', monospace; font-size: 8.5pt; background: transparent;")
+        lay.addWidget(self.active_lbl, 1)
+        self.set_color(self._value, emit_signal=False)
+
+    def color(self) -> str:
+        return self._value
+
+    def set_color(self, val: str, emit_signal: bool = True):
+        v = (val or "original").strip()
+        self._value = v
+        matched_label = v
+        for key, label, _, _ in self.PRESETS:
+            sel = (key == v)
+            self._swatches[key].set_selected(sel)
+            if sel:
+                matched_label = label
+        self.active_lbl.setText(matched_label)
+        if emit_signal:
+            self.colorChanged.emit(v)
+
+    def _pick_custom(self):
+        init_col = QColor(self._value) if self._value.startswith("#") else QColor("#193CD2")
+        col = QColorDialog.getColor(init_col, self, "Choose Custom Pen Ink Color")
+        if col.isValid():
+            self.set_color(col.name().upper())

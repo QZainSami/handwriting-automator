@@ -1,15 +1,14 @@
 """
 Handwriting Automator — Fast Native Desktop Application (PySide6)
-Single entry point for both `python app.py` and compiled `HandwritingAutomator.exe`.
+Single entry point for both `python app.py` and compiled `HandwritingAutomator.exe` / Linux binary.
 """
 
-import os
 import sys
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import QEasingCurve, QPropertyAnimation, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QIcon, QTextCharFormat, QTextCursor
+from PySide6.QtCore import QEasingCurve, QPropertyAnimation, Qt, QTimer, QVariantAnimation, Signal
+from PySide6.QtGui import QColor, QIcon, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -23,7 +22,7 @@ from PySide6.QtWidgets import (
 )
 
 from gui.backend import AppBackend
-from gui.theme import MONO_FONT, Palette, UI_FONT, apply_app_theme, apply_dark_titlebar
+from gui.theme import MONO_FONT, Palette, apply_app_theme, apply_dark_titlebar
 from gui.views_collect import CollectHandwritingView
 from gui.views_diagrams import DsaDiagramStudioView
 from gui.views_render import RenderStudioView
@@ -38,8 +37,11 @@ from gui.widgets import (
 )
 
 
+SIDEBAR_FULL_WIDTH = 268
+
+
 class HandwritingAutomatorWindow(QMainWindow):
-    """Fast-booting rounded studio shell with smooth animated view & drawer transitions."""
+    """Fast-booting rounded studio shell with smooth retractable panels and animated transitions."""
 
     _sig_log = Signal(str)
     _sig_task_done = Signal(str, int, object)
@@ -50,7 +52,16 @@ class HandwritingAutomatorWindow(QMainWindow):
         self.backend = AppBackend()
         self._task_running = False
         self._log_visible = False
+        self._sidebar_visible = True
         self._view_keys: list[str] = ["setup", "collect", "templates", "render", "diagrams", "settings"]
+        self._view_titles = {
+            "setup": "Engine Setup Wizard",
+            "collect": "1. Handwriting & Calibration",
+            "templates": "2. Blank Paper Templates",
+            "render": "3. Render Handwritten Output",
+            "diagrams": "4. Graphs, Tables & Trees",
+            "settings": "Settings, APIs & Disk Usage",
+        }
         self._views: dict[str, QWidget] = {}
 
         self._sig_log.connect(self._write_log_line)
@@ -64,23 +75,28 @@ class HandwritingAutomatorWindow(QMainWindow):
         env = self.backend.probe_environment()
         if not self.backend.config.get("setup_completed", False) or (not env.option_a_ready and not env.option_b_ready):
             self.show_view("setup", animate=False)
-        elif env.total_glyphs == 0:
+        elif env.total_glyphs == 0 and env.show_option_a:
+            self.show_view("collect", animate=False)
+        elif env.option_b_ready and env.processed_words_count == 0 and not env.show_option_a:
             self.show_view("collect", animate=False)
         else:
             self.show_view("render", animate=False)
 
-        # Probe GPU / PyTorch CUDA asynchronously 40ms AFTER first frame paints cleanly
+        # Probe GPU / PyTorch CUDA & disk breakdown asynchronously right after initial paint
         QTimer.singleShot(40, lambda: self.backend.refresh_hardware_async(self.trigger_refresh_from_thread))
+        QTimer.singleShot(120, lambda: self.backend.refresh_disk_async(self.trigger_refresh_from_thread))
 
     def _configure_window(self):
         self.setWindowTitle("Handwriting Automator")
-        self.resize(1300, 850)
-        self.setMinimumSize(1060, 690)
+        self.resize(1320, 860)
+        self.setMinimumSize(1040, 680)
 
         base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
-        icon_path = base / "assets" / "app_icon.ico"
-        if icon_path.exists():
-            self.setWindowIcon(QIcon(str(icon_path)))
+        for icon_name in ("app_icon.ico", "app_icon.png"):
+            icon_path = base / "assets" / icon_name
+            if icon_path.exists():
+                self.setWindowIcon(QIcon(str(icon_path)))
+                break
 
         apply_dark_titlebar(self)
 
@@ -94,18 +110,26 @@ class HandwritingAutomatorWindow(QMainWindow):
         body.setContentsMargins(0, 0, 0, 0)
         body.setSpacing(0)
 
-        # Left Sidebar
-        sidebar = QFrame()
-        sidebar.setObjectName("SidePanel")
-        sidebar.setFixedWidth(268)
-        sb_l = QVBoxLayout(sidebar)
-        sb_l.setContentsMargins(12, 18, 12, 12)
+        # Retractable Sidebar Container (Fixed-width inner panel prevents label jitter during slide animation)
+        self.sidebar_clip = QFrame()
+        self.sidebar_clip.setObjectName("SidePanel")
+        self.sidebar_clip.setMinimumWidth(SIDEBAR_FULL_WIDTH)
+        self.sidebar_clip.setMaximumWidth(SIDEBAR_FULL_WIDTH)
+        clip_l = QHBoxLayout(self.sidebar_clip)
+        clip_l.setContentsMargins(0, 0, 0, 0)
+        clip_l.setSpacing(0)
+
+        sidebar_inner = QFrame(self.sidebar_clip)
+        sidebar_inner.setFixedWidth(SIDEBAR_FULL_WIDTH)
+        sidebar_inner.setStyleSheet("background: transparent;")
+        sb_l = QVBoxLayout(sidebar_inner)
+        sb_l.setContentsMargins(12, 16, 12, 12)
         sb_l.setSpacing(10)
 
         brand = QFrame()
         brand.setStyleSheet("background: transparent;")
         bl = QVBoxLayout(brand)
-        bl.setContentsMargins(10, 4, 10, 8)
+        bl.setContentsMargins(10, 4, 10, 6)
         bl.setSpacing(1)
         t1 = QLabel("HANDWRITING")
         t1.setStyleSheet(f"color: {Palette.PURPLE}; font-size: 11.5pt; font-weight: 700; letter-spacing: 1px; background: transparent;")
@@ -125,18 +149,18 @@ class HandwritingAutomatorWindow(QMainWindow):
 
         nav_items = [
             ("setup", "Engine Setup Wizard", "Option A / Option B", "zap"),
-            ("collect", "1. Handwriting & PDFs", "A-Z Sheet + Writings", "pen"),
-            ("templates", "2. Blank Templates", "Optional Paper Photos", "layers"),
+            ("collect", "1. Handwriting & PDFs", "Calibration + Variations", "pen"),
+            ("templates", "2. Blank Templates", "Page Sequence & Paper", "layers"),
             ("render", "3. Render Assignment", "Write Out PDF / Docx", "file"),
             ("diagrams", "4. Graphs & Tables", "Trees, Graphs & Tables", "diagram"),
-            ("settings", "Settings & Downloads", "Add Other Option Later", "settings"),
+            ("settings", "Settings & Disk", "Engines, AI API & Space", "settings"),
         ]
-        self.nav_rail = SlidingNavRail(nav_items, sidebar)
+        self.nav_rail = SlidingNavRail(nav_items, sidebar_inner)
         self.nav_rail.nav_selected.connect(self.show_view)
         sb_l.addWidget(self.nav_rail)
         sb_l.addStretch(1)
 
-        # Environment Status Box in Sidebar
+        # Environment Status Box in Sidebar (dynamically hides unused Option A/B)
         env_box = QFrame()
         env_box.setObjectName("SubPanel")
         env_box.setStyleSheet(
@@ -144,7 +168,7 @@ class HandwritingAutomatorWindow(QMainWindow):
         )
         el = QVBoxLayout(env_box)
         el.setContentsMargins(12, 10, 12, 10)
-        el.setSpacing(3)
+        el.setSpacing(4)
         eh = QLabel("ENVIRONMENT STATUS")
         eh.setStyleSheet(f"color: {Palette.CYAN}; font-size: 8pt; font-weight: 700; background: transparent;")
         el.addWidget(eh)
@@ -154,13 +178,44 @@ class HandwritingAutomatorWindow(QMainWindow):
         self.sb_gpu = QLabel("Device   : ...")
         self.sb_gpu.setWordWrap(True)
         for lbl in (self.sb_opt_a, self.sb_opt_b, self.sb_glyphs, self.sb_gpu):
-            lbl.setStyleSheet(f"font-family: '{MONO_FONT}', monospace; font-size: 8pt; background: transparent;")
+            lbl.setStyleSheet(f"font-family: '{MONO_FONT}', monospace; font-size: 8.2pt; background: transparent;")
             el.addWidget(lbl)
         sb_l.addWidget(env_box)
+        clip_l.addWidget(sidebar_inner)
 
-        body.addWidget(sidebar)
+        self._sidebar_anim = QVariantAnimation(self)
+        self._sidebar_anim.setDuration(220)
+        self._sidebar_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._sidebar_anim.valueChanged.connect(self._apply_sidebar_width)
 
-        # Stacked Animated Pages
+        body.addWidget(self.sidebar_clip)
+
+        # Right column: persistent sleek TopBar (for sidebar toggle + location hint) + AnimatedStack
+        right_col = QVBoxLayout()
+        right_col.setContentsMargins(0, 0, 0, 0)
+        right_col.setSpacing(0)
+
+        topbar = QFrame()
+        topbar.setObjectName("TopBar")
+        topbar.setFixedHeight(42)
+        tb_l = QHBoxLayout(topbar)
+        tb_l.setContentsMargins(12, 4, 16, 4)
+        tb_l.setSpacing(10)
+
+        self.toggle_sidebar_btn = AnimatedButton("<< Hide Sidebar", "ghost", compact=True)
+        self.toggle_sidebar_btn.clicked.connect(self._toggle_sidebar)
+        tb_l.addWidget(self.toggle_sidebar_btn)
+
+        self.topbar_view_lbl = QLabel("Engine Setup Wizard")
+        self.topbar_view_lbl.setStyleSheet(f"color: {Palette.MUTED_TEXT}; font-size: 9.5pt; font-weight: 600; background: transparent;")
+        tb_l.addWidget(self.topbar_view_lbl)
+        tb_l.addStretch(1)
+
+        self.topbar_opt_pill = StatusBadge("Option A Active", "cyan")
+        tb_l.addWidget(self.topbar_opt_pill)
+
+        right_col.addWidget(topbar)
+
         self.stack = AnimatedStackedWidget()
         self._views = {
             "setup": WelcomeSetupView(self.backend, self),
@@ -172,11 +227,12 @@ class HandwritingAutomatorWindow(QMainWindow):
         }
         for key in self._view_keys:
             self.stack.addWidget(self._views[key])
-        body.addWidget(self.stack, 1)
+        right_col.addWidget(self.stack, 1)
 
+        body.addLayout(right_col, 1)
         root_lay.addLayout(body, 1)
 
-        # Bottom Smoothly Collapsible Console Drawer
+        # Bottom Smoothly Retractable Console Drawer
         drawer = QFrame()
         drawer.setObjectName("BottomDrawer")
         dl = QVBoxLayout(drawer)
@@ -202,12 +258,16 @@ class HandwritingAutomatorWindow(QMainWindow):
 
         bar_l.addStretch(1)
 
+        self.clear_logs_btn = AnimatedButton("Clear", "ghost", compact=True)
+        self.clear_logs_btn.clicked.connect(lambda: self.log_console.clear())
+        bar_l.addWidget(self.clear_logs_btn)
+
         self.cancel_btn = AnimatedButton("Cancel Task", "danger", compact=True)
         self.cancel_btn.setEnabled(False)
         self.cancel_btn.clicked.connect(self._cancel_task)
         bar_l.addWidget(self.cancel_btn)
 
-        self.toggle_logs_btn = AnimatedButton("Show Logs", "ghost", compact=True)
+        self.toggle_logs_btn = AnimatedButton("Terminal ^", "ghost", compact=True)
         self.toggle_logs_btn.clicked.connect(self._toggle_logs)
         bar_l.addWidget(self.toggle_logs_btn)
         dl.addWidget(bar)
@@ -215,14 +275,37 @@ class HandwritingAutomatorWindow(QMainWindow):
         self.log_console = QTextEdit()
         self.log_console.setObjectName("LogConsole")
         self.log_console.setReadOnly(True)
+        self.log_console.setMinimumHeight(0)
         self.log_console.setMaximumHeight(0)
         self._drawer_anim = QPropertyAnimation(self.log_console, b"maximumHeight", self)
-        self._drawer_anim.setDuration(200)
+        self._drawer_anim.setDuration(220)
         self._drawer_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
         dl.addWidget(self.log_console)
 
         root_lay.addWidget(drawer)
         self.setCentralWidget(root_w)
+
+    def _apply_sidebar_width(self, val):
+        w = max(0, int(val))
+        self.sidebar_clip.setMinimumWidth(w)
+        self.sidebar_clip.setMaximumWidth(w)
+
+    def set_sidebar_open(self, open_sidebar: bool, animate: bool = True):
+        if self._sidebar_visible == open_sidebar:
+            return
+        self._sidebar_visible = open_sidebar
+        self.toggle_sidebar_btn.setText("<< Hide Sidebar" if open_sidebar else ">> Show Sidebar")
+        target = SIDEBAR_FULL_WIDTH if open_sidebar else 0
+        self._sidebar_anim.stop()
+        if animate:
+            self._sidebar_anim.setStartValue(self.sidebar_clip.width())
+            self._sidebar_anim.setEndValue(target)
+            self._sidebar_anim.start()
+        else:
+            self._apply_sidebar_width(target)
+
+    def _toggle_sidebar(self):
+        self.set_sidebar_open(not self._sidebar_visible, animate=True)
 
     def show_view(self, key: str, animate: bool = True):
         if key not in self._views:
@@ -233,6 +316,7 @@ class HandwritingAutomatorWindow(QMainWindow):
         else:
             self.stack.setCurrentIndex(idx)
         self.nav_rail.set_active(key, animate=animate)
+        self.topbar_view_lbl.setText(self._view_titles.get(key, key))
 
     def trigger_refresh_from_thread(self):
         self._sig_refresh_hw.emit()
@@ -243,22 +327,39 @@ class HandwritingAutomatorWindow(QMainWindow):
             if hasattr(view, "refresh_status"):
                 view.refresh_status(env)
 
+        # Hide inactive Option A / B from sidebar status unless installed or enabled
+        self.sb_opt_a.setVisible(env.show_option_a)
+        self.sb_opt_b.setVisible(env.show_option_b)
+        self.sb_glyphs.setVisible(env.show_option_a)
+
         self.sb_opt_a.setText(f"Option A : {'Ready' if env.option_a_ready else 'Not Installed'}")
         self.sb_opt_a.setStyleSheet(
-            f"color: {Palette.GREEN if env.option_a_ready else Palette.YELLOW}; font-family: '{MONO_FONT}', monospace; font-size: 8pt; background: transparent;"
+            f"color: {Palette.GREEN if env.option_a_ready else Palette.YELLOW}; font-family: '{MONO_FONT}', monospace; font-size: 8.2pt; background: transparent;"
         )
-        self.sb_opt_b.setText(f"Option B : {'Ready' if env.option_b_ready else ('Pkgs Only' if env.option_b_packages_ready else 'Optional')}")
+        self.sb_opt_b.setText(
+            f"Option B : {'Ready' if env.option_b_ready else ('Pkgs Only' if env.option_b_packages_ready else 'Not Installed')}"
+        )
         self.sb_opt_b.setStyleSheet(
-            f"color: {Palette.GREEN if env.option_b_ready else (Palette.ORANGE if env.option_b_packages_ready else Palette.MUTED_TEXT)}; font-family: '{MONO_FONT}', monospace; font-size: 8pt; background: transparent;"
+            f"color: {Palette.GREEN if env.option_b_ready else (Palette.ORANGE if env.option_b_packages_ready else Palette.YELLOW)}; font-family: '{MONO_FONT}', monospace; font-size: 8.2pt; background: transparent;"
         )
-        self.sb_glyphs.setText(f"Glyphs   : {env.total_glyphs} saved")
+        self.sb_glyphs.setText(f"Glyphs   : {env.total_glyphs} ({env.custom_word_count} words)")
         self.sb_glyphs.setStyleSheet(
-            f"color: {Palette.GREEN if env.total_glyphs >= 50 else Palette.YELLOW}; font-family: '{MONO_FONT}', monospace; font-size: 8pt; background: transparent;"
+            f"color: {Palette.GREEN if env.total_glyphs >= 50 else Palette.YELLOW}; font-family: '{MONO_FONT}', monospace; font-size: 8.2pt; background: transparent;"
         )
         self.sb_gpu.setText(f"Device   : {env.gpu_name}")
         self.sb_gpu.setStyleSheet(
-            f"color: {Palette.CYAN if env.has_nvidia_gpu else Palette.MUTED_TEXT}; font-family: '{MONO_FONT}', monospace; font-size: 8pt; background: transparent;"
+            f"color: {Palette.CYAN if env.has_nvidia_gpu else Palette.MUTED_TEXT}; font-family: '{MONO_FONT}', monospace; font-size: 8.2pt; background: transparent;"
         )
+
+        # Topbar active option badge
+        if env.show_option_a and env.show_option_b:
+            self.topbar_opt_pill.update_badge("Option A + B Active", "purple")
+        elif env.show_option_b:
+            self.topbar_opt_pill.update_badge("Option B (DiffusionPen)", "orange")
+        elif env.option_a_ready:
+            self.topbar_opt_pill.update_badge("Option A Active", "cyan")
+        else:
+            self.topbar_opt_pill.update_badge("Setup Needed", "yellow")
 
         self.nav_rail.set_dot("setup", Palette.GREEN if (env.option_a_ready or env.option_b_ready) else Palette.YELLOW)
         self.nav_rail.set_dot("collect", Palette.GREEN if (env.total_glyphs >= 50 or env.processed_words_count > 0) else Palette.ORANGE)
@@ -296,10 +397,10 @@ class HandwritingAutomatorWindow(QMainWindow):
         if self._log_visible == open_drawer:
             return
         self._log_visible = open_drawer
-        self.toggle_logs_btn.setText("Hide Logs" if open_drawer else "Show Logs")
+        self.toggle_logs_btn.setText("Terminal v" if open_drawer else "Terminal ^")
         self._drawer_anim.stop()
         self._drawer_anim.setStartValue(self.log_console.maximumHeight())
-        self._drawer_anim.setEndValue(168 if open_drawer else 0)
+        self._drawer_anim.setEndValue(176 if open_drawer else 0)
         self._drawer_anim.start()
 
     def _toggle_logs(self):

@@ -23,11 +23,13 @@ Authentic Personal Handwriting & Dual-Page Notebook Compositing Pipeline:
 import os
 import sys
 import re
+import json
 import math
 import random
 import argparse
 from pathlib import Path
 from collections import defaultdict
+from typing import Optional, Tuple
 import numpy as np
 import cv2
 from PIL import Image, ImageDraw, ImageOps
@@ -54,6 +56,91 @@ COMMON_LIGATURE_PAIRS = {
     ("i", "s"), ("o", "u"), ("a", "r"), ("p", "a"), ("m", "a"),
     ("q", "u"), ("e", "x"), ("o", "f")
 }
+
+PEN_COLOR_PRESETS = {
+    "original": None,
+    "blue": (32, 75, 215),
+    "royal_blue": (32, 75, 215),
+    "navy": (20, 38, 128),
+    "gel_blue": (24, 92, 238),
+    "black": (28, 30, 36),
+    "red": (185, 34, 42),
+    "green": (24, 130, 68),
+    "purple": (108, 48, 178),
+}
+
+
+def parse_pen_color(spec: str):
+    """Parses preset ink color name or '#RRGGBB' hex into (R, G, B), or None for 'original'."""
+    if not spec:
+        return None
+    low = spec.strip().lower()
+    if low in PEN_COLOR_PRESETS:
+        return PEN_COLOR_PRESETS[low]
+    if low.startswith("#") and len(low) == 7:
+        try:
+            return (int(low[1:3], 16), int(low[3:5], 16), int(low[5:7], 16))
+        except ValueError:
+            return None
+    return None
+
+
+def recolor_glyph_rgba(img: Image.Image, target_rgb: tuple) -> Image.Image:
+    """Recolors a transparent RGBA glyph smoothly while preserving pen-pressure shading."""
+    arr = np.array(img.convert("RGBA")).astype(np.float32)
+    alpha = arr[:, :, 3]
+    mask = alpha > 25
+    if not np.any(mask):
+        return img
+    lum = 0.299 * arr[:, :, 0] + 0.587 * arr[:, :, 1] + 0.114 * arr[:, :, 2]
+    med_lum = float(np.median(lum[mask]))
+    shade = np.clip(lum / max(40.0, med_lum), 0.55, 1.30)
+    out = arr.copy()
+    for c in range(3):
+        out[:, :, c] = np.clip(target_rgb[c] * shade, 0, 255)
+    return Image.fromarray(out.astype(np.uint8), mode="RGBA")
+
+PEN_COLOR_PRESETS = {
+    "original": None,
+    "blue": (32, 75, 215),
+    "royal_blue": (32, 75, 215),
+    "gel_blue": (22, 92, 238),
+    "navy": (20, 38, 128),
+    "black": (28, 30, 36),
+    "red": (185, 34, 42),
+    "green": (24, 130, 68),
+    "purple": (108, 48, 178),
+}
+
+
+def parse_pen_color(spec: str = "original") -> Optional[Tuple[int, int, int]]:
+    """Parses preset name or #RRGGBB hex string into an RGB tuple (or None for original ink)."""
+    if not spec:
+        return None
+    s = spec.strip().lower()
+    if s in PEN_COLOR_PRESETS:
+        return PEN_COLOR_PRESETS[s]
+    if s.startswith("#") and len(s) == 7:
+        try:
+            return (int(s[1:3], 16), int(s[3:5], 16), int(s[5:7], 16))
+        except ValueError:
+            pass
+    return None
+
+
+def recolor_glyph_rgba(img: Image.Image, target_rgb: Tuple[int, int, int]) -> Image.Image:
+    """Recolors an RGBA handwriting glyph while preserving pressure/depth shading."""
+    arr = np.array(img.convert("RGBA")).astype(np.float32)
+    alpha = arr[:, :, 3]
+    mask = alpha > 25
+    if not np.any(mask):
+        return img
+    lum = 0.299 * arr[:, :, 0] + 0.587 * arr[:, :, 1] + 0.114 * arr[:, :, 2]
+    med_lum = float(np.median(lum[mask]))
+    rel = np.clip((lum + 28.0) / max(65.0, med_lum + 28.0), 0.52, 1.28)
+    for c in range(3):
+        arr[:, :, c] = np.clip(target_rgb[c] * rel, 0, 255)
+    return Image.fromarray(arr.astype(np.uint8), mode="RGBA")
 
 
 def find_input_document(requested_path: str = None) -> Path:
@@ -343,9 +430,9 @@ def blend_ink_onto_page(page_arr: np.ndarray, ink_img: Image.Image, x: int, y: i
     page_arr[y1:y2, x1:x2] = blended
 
 
-def draw_handwritten_underline(page_arr: np.ndarray, x1: int, x2: int, y: int, slope: float = 0.0):
+def draw_handwritten_underline(page_arr: np.ndarray, x1: int, x2: int, y: int, slope: float = 0.0, ink_rgb: tuple = (32, 75, 215)):
     """
-    Draws a natural, freehand royal blue ballpoint underline under major headings.
+    Draws a natural, freehand ballpoint underline under major headings.
     Features organic pressure taper, subtle curvature/sag, micro-jitter, and physical multiply blending.
     """
     length = x2 - x1
@@ -370,7 +457,6 @@ def draw_handwritten_underline(page_arr: np.ndarray, x1: int, x2: int, y: int, s
     ch = max_y - min_y
 
     stroke_canvas = np.zeros((ch, cw, 4), dtype=np.uint8)
-    blue_ink = (32, 75, 215)  # RGB royal blue ballpoint
 
     pts = list(zip(xs - min_x, np.array(ys) - min_y))
     for i in range(len(pts) - 1):
@@ -381,13 +467,13 @@ def draw_handwritten_underline(page_arr: np.ndarray, x1: int, x2: int, y: int, s
         thickness = max(2, int(round(2.0 + 1.8 * pressure)))
         alpha_val = int(round(160 + 85 * pressure))
 
-        cv2.line(stroke_canvas, pt1, pt2, (*blue_ink, alpha_val), thickness, cv2.LINE_AA)
+        cv2.line(stroke_canvas, pt1, pt2, (*ink_rgb, alpha_val), thickness, cv2.LINE_AA)
 
     stroke_img = Image.fromarray(stroke_canvas, mode="RGBA")
     blend_ink_onto_page(page_arr, stroke_img, min_x, min_y)
 
 
-def draw_handwritten_strikethrough(page_arr: np.ndarray, x1: int, x2: int, y: int, slope: float = 0.0):
+def draw_handwritten_strikethrough(page_arr: np.ndarray, x1: int, x2: int, y: int, slope: float = 0.0, ink_rgb: tuple = (32, 75, 215)):
     """
     Draws a neat, realistic ballpoint pen strike-through across an accidental slip-up.
     Simulates a human student correcting an error with a single clean horizontal stroke.
@@ -414,12 +500,11 @@ def draw_handwritten_strikethrough(page_arr: np.ndarray, x1: int, x2: int, y: in
     ch = max_y - min_y
 
     stroke_canvas = np.zeros((ch, cw, 4), dtype=np.uint8)
-    blue_ink = (32, 75, 215)
     pts = list(zip(xs - min_x, np.array(ys) - min_y))
     for i in range(len(pts) - 1):
         pt1 = (int(round(pts[i][0])), int(round(pts[i][1])))
         pt2 = (int(round(pts[i + 1][0])), int(round(pts[i + 1][1])))
-        cv2.line(stroke_canvas, pt1, pt2, (*blue_ink, 220), 2, cv2.LINE_AA)
+        cv2.line(stroke_canvas, pt1, pt2, (*ink_rgb, 220), 2, cv2.LINE_AA)
 
     stroke_img = Image.fromarray(stroke_canvas, mode="RGBA")
     blend_ink_onto_page(page_arr, stroke_img, min_x, min_y)
@@ -531,7 +616,7 @@ def draw_page_number(page_arr: np.ndarray, engine, page_num: int, page_side: str
         blend_ink_onto_page(page_arr, p_img, jx, paste_y)
 
 
-def apply_ballpoint_micro_physics(word_img: Image.Image) -> Image.Image:
+def apply_ballpoint_micro_physics(word_img: Image.Image, ink_rgb: tuple = (32, 75, 215)) -> Image.Image:
     """
     Simulates real ballpoint pen ink mechanics:
     1. Subtle rolling-ball micro-texture across paper fibers.
@@ -552,6 +637,7 @@ def apply_ballpoint_micro_physics(word_img: Image.Image) -> Image.Image:
     arr[:, :, :3] = rgb.astype(np.uint8)
 
     # 2. Micro-pooling at stroke vertices
+    pool_col = tuple(max(0, int(v * 0.65)) for v in ink_rgb)
     bin_mask = (alpha > 80).astype(np.uint8)
     corners = cv2.goodFeaturesToTrack(bin_mask, maxCorners=4, qualityLevel=0.35, minDistance=8)
     if corners is not None:
@@ -559,7 +645,7 @@ def apply_ballpoint_micro_physics(word_img: Image.Image) -> Image.Image:
         for pt in corners:
             cx, cy = int(pt[0][0]), int(pt[0][1])
             if 0 <= cy < h and 0 <= cx < w and alpha[cy, cx] > 60:
-                cv2.circle(pool_overlay, (cx, cy), 1, (16, 42, 135, 55), -1)
+                cv2.circle(pool_overlay, (cx, cy), 1, (*pool_col, 55), -1)
 
         ov_a = pool_overlay[:, :, 3:4].astype(float) / 255.0
         ov_rgb = pool_overlay[:, :, :3].astype(float)
@@ -577,13 +663,16 @@ class AuthenticHandwritingEngine:
     extracted directly from the user's handwriting specimen.
     Supports multi-variant selection to prevent identical cloned letters (ee, tt, oo, ll, ss, aa).
     """
-    def __init__(self, glyph_base_dir: Path = GLYPH_DIR, r_mode: str = "mix"):
+    def __init__(self, glyph_base_dir: Path = GLYPH_DIR, r_mode: str = "mix", pen_color: str = "original"):
         self.glyph_base_dir = Path(glyph_base_dir)
         self.r_mode = r_mode
+        self.pen_rgb = parse_pen_color(pen_color)
+        self.active_ink_rgb = self.pen_rgb or (32, 75, 215)
         self.upper_glyphs = defaultdict(list)
         self.lower_glyphs = defaultdict(list)
         self.digit_glyphs = defaultdict(list)
         self.symbol_glyphs = defaultdict(list)
+        self.word_glyphs = defaultdict(list)
         self.last_used_indices = defaultdict(int)
         self.load_glyphs()
 
@@ -626,9 +715,15 @@ class AuthenticHandwritingEngine:
         digit_dir = self.glyph_base_dir / "digits"
         sym_dir = self.glyph_base_dir / "symbols"
 
+        def _prep_glyph(p: Path) -> Image.Image:
+            im = Image.open(p).convert("RGBA")
+            if self.pen_rgb is not None:
+                im = recolor_glyph_rgba(im, self.pen_rgb)
+            return im
+
         if upper_dir.exists():
             for p in sorted(upper_dir.glob("*.png")):
-                img = Image.open(p).convert("RGBA")
+                img = _prep_glyph(p)
                 stem = p.stem
                 base = stem.split("_")[0]
                 self.upper_glyphs[base].append(img)
@@ -637,7 +732,7 @@ class AuthenticHandwritingEngine:
 
         if lower_dir.exists():
             for p in sorted(lower_dir.glob("*.png")):
-                img = Image.open(p).convert("RGBA")
+                img = _prep_glyph(p)
                 stem = p.stem
                 if stem.startswith("r_"):
                     self.lower_glyphs[stem].append(img)
@@ -650,7 +745,7 @@ class AuthenticHandwritingEngine:
 
         if digit_dir.exists():
             for p in sorted(digit_dir.glob("*.png")):
-                img = Image.open(p).convert("RGBA")
+                img = _prep_glyph(p)
                 stem = p.stem
                 base = stem.split("_")[0]
                 self.digit_glyphs[base].append(img)
@@ -659,23 +754,65 @@ class AuthenticHandwritingEngine:
 
         if sym_dir.exists():
             for p in sorted(sym_dir.glob("*.png")):
-                img = Image.open(p).convert("RGBA")
+                img = _prep_glyph(p)
                 stem = p.stem
                 base = stem.split("_")[0]
                 self.symbol_glyphs[base].append(img)
                 if stem != base:
                     self.symbol_glyphs[stem].append(img)
 
+        # Load optional custom whole-word handwriting variations (data/user_glyphs/words/)
+        words_dir = self.glyph_base_dir / "words"
+        if words_dir.exists():
+            manifest_p = words_dir / "manifest.json"
+            loaded_files = set()
+            if manifest_p.exists():
+                try:
+                    manifest = json.loads(manifest_p.read_text(encoding="utf-8"))
+                    for word_key, entries in manifest.items():
+                        for ent in entries:
+                            fp = words_dir / ent.get("file", "")
+                            if fp.exists():
+                                loaded_files.add(fp.name)
+                                self.word_glyphs[word_key].append({
+                                    "img": _prep_glyph(fp),
+                                    "baseline_ratio": float(ent.get("baseline_ratio", 0.78)),
+                                    "cap_ratio": float(ent.get("cap_ratio", 0.65)),
+                                })
+                except Exception:
+                    pass
+            for p in sorted(words_dir.glob("*.png")):
+                if p.name in loaded_files:
+                    continue
+                word_key = p.stem.split("__")[0]
+                self.word_glyphs[word_key].append({
+                    "img": _prep_glyph(p),
+                    "baseline_ratio": 0.78,
+                    "cap_ratio": 0.65,
+                })
+
+        # Set default anchor ink RGB from loaded glyphs when pen_color='original'
+        if self.pen_rgb is None:
+            sample_pool = self.lower_glyphs.get("a") or self.upper_glyphs.get("A") or []
+            if sample_pool:
+                arr = np.array(sample_pool[0])
+                px = arr[arr[:, :, 3] > 90][:, :3]
+                if len(px) > 0:
+                    self.active_ink_rgb = tuple(int(v) for v in np.median(px, axis=0))
+
         total_u = sum(len(v) for v in self.upper_glyphs.values())
         total_l = sum(len(v) for v in self.lower_glyphs.values())
         total_d = sum(len(v) for v in self.digit_glyphs.values())
         total_s = sum(len(v) for v in self.symbol_glyphs.values())
+        total_w = sum(len(v) for v in self.word_glyphs.values())
 
-        print(f"[Handwriting Engine] Loaded {total_u + total_l + total_d + total_s} authentic user glyph variants (Royal Blue Ballpoint Ink).")
+        print(f"[Handwriting Engine] Loaded {total_u + total_l + total_d + total_s} glyph variants + {total_w} custom word variation(s).")
         print(f"  - Uppercase letters : {len(self.upper_glyphs)} classes | {total_u} total variants")
-        print(f"  - Lowercase letters : {len(self.lower_glyphs)} classes | {total_l} total variants (including 3 'r' styles)")
+        print(f"  - Lowercase letters : {len(self.lower_glyphs)} classes | {total_l} total variants")
         print(f"  - Digits            : {len(self.digit_glyphs)} classes | {total_d} total variants")
         print(f"  - Symbols           : {len(self.symbol_glyphs)} classes | {total_s} total variants")
+        if total_w > 0:
+            print(f"  - Custom Words      : {len(self.word_glyphs)} word(s) | {total_w} total variants")
 
     def _pick_variant(self, glyph_list: list, key: str, is_repeated: bool = False) -> Image.Image:
         """Picks a variant from glyph_list and adds subtle natural variation so repeated glyphs never clone."""
@@ -715,16 +852,12 @@ class AuthenticHandwritingEngine:
     def get_char_glyph(self, ch: str, r_choice: str = None, is_repeated: bool = False) -> tuple:
         """Returns (PIL.Image, descender_ratio, high_ratio)."""
         if ch == "r":
-            if self.r_mode == "print":
-                choice = "r_print"
-            elif self.r_mode == "hook":
-                choice = "r_hook"
-            elif self.r_mode == "cursive":
-                choice = "r_cursive"
+            if self.r_mode in ("print", "hook", "cursive") and f"r_{self.r_mode}" in self.lower_glyphs:
+                cand = self.lower_glyphs[f"r_{self.r_mode}"]
+            elif self.r_mode == "mix" and r_choice in self.lower_glyphs:
+                cand = self.lower_glyphs[r_choice]
             else:
-                choice = r_choice if r_choice in self.r_variants else random.choice(self.r_variants)
-            
-            cand = self.lower_glyphs.get(choice) or self.lower_glyphs.get("r")
+                cand = self.lower_glyphs.get("r")
             img = self._pick_variant(cand, "r", is_repeated=is_repeated)
             return img, 0.0, 0.0
 
@@ -767,6 +900,37 @@ class AuthenticHandwritingEngine:
         """
         if not word:
             return None
+
+        # Custom Whole-Word Variation Check (user-provided full words)
+        m_word = re.match(r'^([^\s.,!?;:\'\")\]\}]+)([.,!?;:\'\")\]\}]*)$', word)
+        word_core = m_word.group(1) if m_word else word
+        word_tail = m_word.group(2) if m_word else ""
+        if word_core in self.word_glyphs:
+            entry = random.choice(self.word_glyphs[word_core])
+            w_raw = entry["img"]
+            cap_px = max(8.0, w_raw.height * entry.get("cap_ratio", 0.65))
+            sc = target_cap_height / cap_px
+            nw = max(4, int(round(w_raw.width * sc)))
+            nh = max(4, int(round(w_raw.height * sc)))
+            w_scaled = w_raw.resize((nw, nh), Image.LANCZOS)
+            rot = fatigue_slant + (random.uniform(-0.35, 0.35) if jitter else 0.0)
+            if abs(rot) > 0.08:
+                w_scaled = w_scaled.rotate(rot, resample=Image.BICUBIC, expand=True)
+            base_y = int(round(w_scaled.height * entry.get("baseline_ratio", 0.78)))
+            if word_tail:
+                tail_res = self.render_word(word_tail, target_cap_height=target_cap_height, line_slope=line_slope, jitter=jitter, fatigue_slant=fatigue_slant)
+                if tail_res:
+                    t_img, t_base = tail_res
+                    gap = max(1, int(3 * (target_cap_height / 80.0)))
+                    min_y = min(0, base_y - t_base)
+                    max_y = max(w_scaled.height, base_y - t_base + t_img.height)
+                    comb = Image.new("RGBA", (w_scaled.width + gap + t_img.width, max_y - min_y), (0, 0, 0, 0))
+                    comb.paste(w_scaled, (0, -min_y), w_scaled)
+                    comb.paste(t_img, (w_scaled.width + gap, (base_y - t_base) - min_y), t_img)
+                    w_scaled = comb
+                    base_y = base_y - min_y
+            w_scaled = apply_ballpoint_micro_physics(w_scaled, ink_rgb=self.active_ink_rgb)
+            return w_scaled, base_y
 
         # Base glyph cap height in scanned dataset is ~80px
         scale_factor = target_cap_height / 80.0
@@ -931,7 +1095,7 @@ class AuthenticHandwritingEngine:
             word_img.paste(g_img, (cx, cy + y_pad), g_img)
 
         # Apply ballpoint ink micro-physics (micro-texture and turnaround pooling)
-        word_img = apply_ballpoint_micro_physics(word_img)
+        word_img = apply_ballpoint_micro_physics(word_img, ink_rgb=self.active_ink_rgb)
 
         # Baseline position at the word's initial X coordinate (char_x = 0)
         baseline_y = base_ref_y + y_pad
@@ -1128,6 +1292,10 @@ def parse_args():
                         help="Disable authentic human neat strike-through correction")
     parser.add_argument("--clean_printed_date", action="store_true",
                         help="Cleanly remove factory-printed 'Date ____' text from blank notebook headers")
+    parser.add_argument("--pen_color", type=str, default="original",
+                        help="Ink color preset (original, blue, navy, gel_blue, black, red, green, purple) or #RRGGBB hex")
+    parser.add_argument("--page_sequence", type=str, default="auto_rl",
+                        help="Template pagination order: auto_rl (Right->Left loop), auto_lr (Left->Right loop), or comma-separated filenames")
     return parser.parse_args()
 
 
@@ -1141,6 +1309,23 @@ def main():
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
     left_templates, right_templates = discover_templates(templates_dir)
+
+    # Resolve optional custom page sequence (if comma-separated filenames specified)
+    seq_arg = (args.page_sequence or "auto_rl").strip()
+    custom_seq = []
+    if seq_arg not in ("auto_rl", "auto_lr"):
+        for fname in seq_arg.split(","):
+            fn = fname.strip()
+            if not fn:
+                continue
+            cand = templates_dir / fn
+            if not cand.exists():
+                cand = Path(fn)
+            if cand.exists():
+                custom_seq.append(cand)
+        if not custom_seq:
+            print(f"[Notice] Custom --page_sequence files not found; falling back to auto_rl.")
+            seq_arg = "auto_rl"
 
     # Discover cover template if specified or present in templates_dir
     cover_template = None
@@ -1168,8 +1353,9 @@ def main():
     print(f"Left Templates   : {[p.name for p in left_templates]}")
     print(f"Right Templates  : {[p.name for p in right_templates]}")
     print(f"Cover Page (P1)  : {cover_display}")
-    print(f"Lowercase 'r'    : {args.r_style.upper()} (User Variations: print, hook, cursive)")
-    print(f"Ink Type         : Authentic Royal Blue Ballpoint Pen (Physical Multiply Blending)")
+    print(f"Lowercase 'r'    : {args.r_style.upper()} (Auto-varies when variants exist)")
+    print(f"Pen Ink Color    : {args.pen_color}")
+    print(f"Page Sequence    : {seq_arg}")
     print(f"Date Header      : {date_display}")
     corner_numbers_enabled = args.page_numbers and not args.no_page_numbers
     print(f"Corner Numbers   : {'Enabled (Page 1, Page 2, ...)' if corner_numbers_enabled else 'Disabled (Omitted)'}")
@@ -1200,6 +1386,12 @@ def main():
         prof = analyze_template_profile(p, page_side="right")
         template_profiles[p] = prof
         print(f"  - (RIGHT) {p.name}: {len(prof.ruled_lines)} lines | Spacing: {prof.line_spacing}px | First line: y={prof.ruled_lines[0]}")
+    for p in custom_seq:
+        if p not in template_profiles:
+            s_side = "right" if "right" in p.name.lower() else "left"
+            prof = analyze_template_profile(p, page_side=s_side)
+            template_profiles[p] = prof
+            print(f"  - (CUSTOM {s_side.upper()}) {p.name}: {len(prof.ruled_lines)} lines | Spacing: {prof.line_spacing}px")
 
     cover_prof = None
     start_line_p1 = 0
@@ -1215,7 +1407,7 @@ def main():
         print(f"[Cover Page] Pre-written header detected. Writing starts on Line {start_line_p1 + 1} (line index {start_line_p1}).")
 
     # 4. Initialize Handwriting Engine
-    engine = AuthenticHandwritingEngine(glyph_base_dir=GLYPH_DIR, r_mode=args.r_style)
+    engine = AuthenticHandwritingEngine(glyph_base_dir=GLYPH_DIR, r_mode=args.r_style, pen_color=args.pen_color)
     if (len(engine.upper_glyphs) + len(engine.lower_glyphs) + len(engine.digit_glyphs)) == 0:
         print("\n[Error] No personal handwriting glyphs found in data/user_glyphs/!")
         print("Before rendering, set up your handwriting library:")
@@ -1224,11 +1416,12 @@ def main():
         print("See README.md for the full step-by-step setup and training guide.")
         sys.exit(1)
 
-    # 5. Dual-Page Writing Loop (Left <-> Right)
-    print("\n[3/4] Writing document onto notebook pages (alternating Left <-> Right)...")
+    # 5. Dual-Page Writing Loop (Supports Right->Left loop, Left->Right loop, or custom sequence)
+    print("\n[3/4] Writing document onto notebook pages...")
     rendered_pages = []
     left_idx = 0
     right_idx = 0
+    seq_idx = 0
 
     # Calibrated coordinates for printed Date header across template photos
     date_coords = {
@@ -1238,29 +1431,39 @@ def main():
         "right_page2.jpg": (1420, 485, 44),
     }
 
-    def switch_page(side: str):
-        nonlocal left_idx, right_idx
+    def switch_page(side: str = None):
+        nonlocal left_idx, right_idx, seq_idx
         page_num = len(rendered_pages) + 1
 
-        # Use custom cover template exclusively for Page 1 if present
         if page_num == 1 and cover_template:
             t_path = cover_template
             prof = cover_prof
-        elif side == "left":
-            t_path = left_templates[left_idx % len(left_templates)]
-            left_idx += 1
+            actual_side = prof.side
+        elif custom_seq:
+            t_path = custom_seq[seq_idx % len(custom_seq)]
+            seq_idx += 1
             prof = template_profiles[t_path]
+            actual_side = prof.side
         else:
-            t_path = right_templates[right_idx % len(right_templates)]
-            right_idx += 1
+            if side is None:
+                actual_side = "right" if (seq_arg == "auto_rl" and seq_idx % 2 == 0) or (seq_arg == "auto_lr" and seq_idx % 2 == 1) else "left"
+            else:
+                actual_side = side
+            seq_idx += 1
+            if actual_side == "left":
+                t_path = left_templates[left_idx % len(left_templates)]
+                left_idx += 1
+            else:
+                t_path = right_templates[right_idx % len(right_templates)]
+                right_idx += 1
             prof = template_profiles[t_path]
 
         page_arr = np.array(Image.open(t_path).convert("RGB"))
-        print(f"\n  >>> [Page {page_num}] Switched to {side.upper()} Notebook Page ({t_path.name})")
+        print(f"\n  >>> [Page {page_num}] Switched to {actual_side.upper()} Notebook Page ({t_path.name})")
 
         # Optionally remove factory-printed 'Date ____' label on blank templates
         if args.clean_printed_date and not (page_num == 1 and cover_template):
-            clean_printed_date_label(page_arr, page_side=side)
+            clean_printed_date_label(page_arr, page_side=actual_side)
 
         # Auto-fill handwritten Date header on printed Date line
         if args.date and t_path.name in date_coords:
@@ -1275,16 +1478,17 @@ def main():
 
         # Handwritten corner page numbering (off by default unless --page_numbers is passed)
         if args.page_numbers and not args.no_page_numbers:
-            draw_page_number(page_arr, engine, page_num=page_num, page_side=side, t_name=t_path.name)
+            draw_page_number(page_arr, engine, page_num=page_num, page_side=actual_side, t_name=t_path.name)
 
-        return page_arr, prof, side
+        return page_arr, prof, actual_side
 
     def finalize_page(page_arr: np.ndarray, page_side: str) -> Image.Image:
         if not args.no_optics:
             page_arr = apply_photorealistic_optics(page_arr, page_side=page_side)
         return Image.fromarray(page_arr)
 
-    current_page_arr, current_prof, current_side = switch_page("left")
+    first_side = "left" if seq_arg == "auto_lr" else "right"
+    current_page_arr, current_prof, current_side = switch_page(first_side)
     current_line_idx = start_line_p1 if cover_template else 0
     total_words = 0
     correction_done = False
@@ -1310,7 +1514,8 @@ def main():
                 engine=engine,
                 max_width=avail_w,
                 line_spacing=current_prof.line_spacing,
-                target_cap_h=current_prof.target_cap_h
+                target_cap_h=current_prof.target_cap_h,
+                pen_color=args.pen_color,
             )
             if diag_img is None:
                 continue
@@ -1318,14 +1523,14 @@ def main():
             lines_needed = max(2, math.ceil(diag_img.height / float(current_prof.line_spacing)))
             if current_line_idx + lines_needed > current_prof.num_lines and current_line_idx > 0:
                 rendered_pages.append(finalize_page(current_page_arr, current_side))
-                next_side = "right" if current_side == "left" else "left"
-                current_page_arr, current_prof, current_side = switch_page(next_side)
+                current_page_arr, current_prof, current_side = switch_page()
                 current_line_idx = 0
                 avail_w = int((current_prof.right_margin - current_prof.left_margin) * 0.94)
                 if diag_img.width > avail_w:
                     diag_img = dsa_mod.render_diagram_from_spec(
                         item["kind"], item["data"], engine=engine, max_width=avail_w,
-                        line_spacing=current_prof.line_spacing, target_cap_h=current_prof.target_cap_h
+                        line_spacing=current_prof.line_spacing, target_cap_h=current_prof.target_cap_h,
+                        pen_color=args.pen_color,
                     )
                     lines_needed = max(2, math.ceil(diag_img.height / float(current_prof.line_spacing)))
 
@@ -1373,8 +1578,7 @@ def main():
         min_keep_lines = est_heading_lines + 4
         if (is_section_title or is_part_label) and remaining_lines <= min_keep_lines and current_line_idx > 0:
             rendered_pages.append(finalize_page(current_page_arr, current_side))
-            next_side = "right" if current_side == "left" else "left"
-            current_page_arr, current_prof, current_side = switch_page(next_side)
+            current_page_arr, current_prof, current_side = switch_page()
             current_line_idx = 0
 
         # Extra spacing before major section headings and part headers (skip if immediately after another heading)
@@ -1384,8 +1588,7 @@ def main():
         # Check page overflow before starting new item
         if current_line_idx >= current_prof.num_lines:
             rendered_pages.append(finalize_page(current_page_arr, current_side))
-            next_side = "right" if current_side == "left" else "left"
-            current_page_arr, current_prof, current_side = switch_page(next_side)
+            current_page_arr, current_prof, current_side = switch_page()
             current_line_idx = 0
 
         # Starting X for this line with Organic Left Margin Drift
@@ -1445,7 +1648,7 @@ def main():
                         paste_y = int(line_y - s_base)
                         blend_ink_onto_page(current_page_arr, s_img, int(current_x), paste_y)
                         strike_y = int(line_y - s_base + s_img.height * 0.58)
-                        draw_handwritten_strikethrough(current_page_arr, int(current_x), int(current_x + s_img.width), strike_y, slope=local_slope)
+                        draw_handwritten_strikethrough(current_page_arr, int(current_x), int(current_x + s_img.width), strike_y, slope=local_slope, ink_rgb=engine.active_ink_rgb)
                         current_x += s_img.width + int(18 * (word_cap_h / 80.0))
                         correction_done = True
                         if clean_w.lower() == "cheat,":
@@ -1476,11 +1679,10 @@ def main():
                             for t_lidx, (tx1, tx2) in title_line_spans.items():
                                 u_y = current_prof.get_line_y(t_lidx, tx1) + int(current_prof.line_spacing * 0.18)
                                 u_slope = current_prof.get_line_slope(t_lidx, tx1)
-                                draw_handwritten_underline(current_page_arr, tx1, tx2, u_y, slope=u_slope)
+                                draw_handwritten_underline(current_page_arr, tx1, tx2, u_y, slope=u_slope, ink_rgb=engine.active_ink_rgb)
                             title_line_spans.clear()
                         rendered_pages.append(finalize_page(current_page_arr, current_side))
-                        next_side = "right" if current_side == "left" else "left"
-                        current_page_arr, current_prof, current_side = switch_page(next_side)
+                        current_page_arr, current_prof, current_side = switch_page()
                         current_line_idx = 0
 
                     # Wrapped line indent (align under bullet / letter / step content)
@@ -1533,7 +1735,7 @@ def main():
                 u_line_y = current_prof.get_line_y(t_lidx, tx1)
                 u_y = u_line_y + int(current_prof.line_spacing * 0.18)
                 u_slope = current_prof.get_line_slope(t_lidx, tx1)
-                draw_handwritten_underline(current_page_arr, tx1, tx2, u_y, slope=u_slope)
+                draw_handwritten_underline(current_page_arr, tx1, tx2, u_y, slope=u_slope, ink_rgb=engine.active_ink_rgb)
 
         # Move to next line for next paragraph/entry
         current_line_idx += 1

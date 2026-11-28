@@ -1,16 +1,19 @@
 """
-Step 4 View: DSA Diagrams & Visual Specimen Studio (PySide6 Rounded Modern UI)
-- Interactive custom Binary Tree, Graph, Table & 1D Array synthesis
-- Optional template blending (X, Y)
-- 2-Page DSA Copy Reference PDF generator
+Step 4 View: Graphs, Tables, Trees & Arrays Studio (PySide6 Rounded Modern UI)
+- Interactive custom Graph, Table, Binary Tree & 1D Array synthesis
+- Pen ink color swatches & custom color selection
+- Optional AI API image-to-diagram converter (whiteboard/screenshot -> [GRAPH] / [TABLE])
+- Optional blank template compositing & 2-Page Visual Copy Guide PDF generator
 """
 
+import threading
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
+    QFileDialog,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -22,6 +25,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from gui.api_helper import DEFAULT_MODELS, image_to_diagram_spec
 from gui.backend import AppBackend, EnvStatus
 from gui.theme import MONO_FONT, Palette
 from gui.widgets import (
@@ -29,6 +33,7 @@ from gui.widgets import (
     AnimatedToggle,
     CardFrame,
     ImagePreviewCard,
+    PenColorPicker,
     SmoothScrollPage,
     open_path_in_os,
 )
@@ -42,13 +47,17 @@ DEFAULT_SPECS = {
 
 
 class DsaDiagramStudioView(SmoothScrollPage):
-    """Interactive DSA diagram previewer and inline tag helper."""
+    """Interactive Graphs, Tables, Trees & Arrays studio."""
+
+    _sig_img_parsed = Signal(bool, str)
 
     def __init__(self, backend: AppBackend, app_ctrl, parent=None):
         super().__init__(parent)
         self.backend = backend
         self.app = app_ctrl
         self._kind = "tree"
+        self._kind_radios: dict[str, QRadioButton] = {}
+        self._sig_img_parsed.connect(self._on_img_parsed)
         self._build_ui()
 
     def _build_ui(self):
@@ -59,7 +68,7 @@ class DsaDiagramStudioView(SmoothScrollPage):
         t.setObjectName("PageTitle")
         hdr.addWidget(t)
         hdr.addStretch(1)
-        b_spec = AnimatedButton("Generate 2-Page Visual Copy Guide PDF", "outline_purple")
+        b_spec = AnimatedButton("2-Page Visual Copy Guide PDF", "outline_purple")
         b_spec.clicked.connect(self._gen_specimen_pdf)
         hdr.addWidget(b_spec)
         lay.addLayout(hdr)
@@ -83,15 +92,28 @@ class DsaDiagramStudioView(SmoothScrollPage):
             rb.setChecked(k == "tree")
             rb.toggled.connect(lambda on, kind=k: on and self._switch_kind(kind))
             krow.addWidget(rb)
+            self._kind_radios[k] = rb
         krow.addStretch(1)
         card.body_layout.addLayout(krow)
 
+        pcol_lbl = QLabel("Pen Ink Color:")
+        pcol_lbl.setStyleSheet(f"color: {Palette.CYAN}; font-weight: 700; font-size: 9pt; background: transparent;")
+        card.body_layout.addWidget(pcol_lbl)
+        self.pen_picker = PenColorPicker(initial=self.backend.config.get("last_pen_color", "original"))
+        card.body_layout.addWidget(self.pen_picker)
+
+        sl_row = QHBoxLayout()
         sl = QLabel("Diagram Specification:")
         sl.setStyleSheet("background: transparent;")
-        card.body_layout.addWidget(sl)
+        sl_row.addWidget(sl)
+        sl_row.addStretch(1)
+        self.ai_img_btn = AnimatedButton("Photo -> Graph / Table (AI API)", "outline_purple", compact=True)
+        self.ai_img_btn.clicked.connect(self._parse_photo_with_ai)
+        sl_row.addWidget(self.ai_img_btn)
+        card.body_layout.addLayout(sl_row)
 
         self.spec_edit = QPlainTextEdit(DEFAULT_SPECS["tree"])
-        self.spec_edit.setFixedHeight(165)
+        self.spec_edit.setFixedHeight(155)
         self.spec_edit.setStyleSheet(f"font-family: '{MONO_FONT}', monospace; font-size: 9.2pt;")
         card.body_layout.addWidget(self.spec_edit)
 
@@ -146,6 +168,70 @@ class DsaDiagramStudioView(SmoothScrollPage):
         self._kind = kind
         self.spec_edit.setPlainText(DEFAULT_SPECS.get(kind, ""))
 
+    def _parse_photo_with_ai(self):
+        cfg = self.backend.config
+        prov = cfg.get("api_provider", "")
+        key = cfg.get("api_key", "")
+        model = cfg.get("api_model", "") or DEFAULT_MODELS.get(prov, "")
+        base = cfg.get("api_base_url", "")
+        if not prov or (not key and prov != "ollama"):
+            QMessageBox.information(
+                self,
+                "AI API Not Configured",
+                "Configure Gemini, OpenAI, or Ollama under Settings -> Optional AI API Integration first.",
+            )
+            return
+
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Select Graph / Table / Whiteboard Photo",
+            str(self.backend.workspace),
+            "Images (*.png *.jpg *.jpeg *.webp);;All Files (*.*)",
+        )
+        if not path:
+            return
+        self.ai_img_btn.setEnabled(False)
+        self.app.append_log(f"[AI API] Extracting diagram specification from {Path(path).name} via {prov}...")
+
+        def worker():
+            try:
+                spec = image_to_diagram_spec(prov, key, model, Path(path), base)
+                self._sig_img_parsed.emit(True, spec)
+            except Exception as exc:
+                self._sig_img_parsed.emit(False, str(exc))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_img_parsed(self, ok: bool, payload: str):
+        self.ai_img_btn.setEnabled(True)
+        if not ok:
+            QMessageBox.warning(self, "AI API Error", f"Could not parse diagram image:\n{payload}")
+            return
+        txt = payload.strip()
+        up = txt.upper()
+        if "[TABLE]" in up:
+            self._kind_radios["table"].setChecked(True)
+            inner = txt.replace("[TABLE]", "").replace("[/TABLE]", "").strip()
+            self.spec_edit.setPlainText(inner)
+        elif "[GRAPH:" in up:
+            self._kind_radios["graph"].setChecked(True)
+            start = txt.find(":") + 1
+            end = txt.rfind("]") if "]" in txt else len(txt)
+            self.spec_edit.setPlainText(txt[start:end].strip())
+        elif "[TREE:" in up:
+            self._kind_radios["tree"].setChecked(True)
+            start = txt.find(":") + 1
+            end = txt.rfind("]") if "]" in txt else len(txt)
+            self.spec_edit.setPlainText(txt[start:end].strip())
+        elif "[ARRAY:" in up:
+            self._kind_radios["array"].setChecked(True)
+            start = txt.find(":") + 1
+            end = txt.rfind("]") if "]" in txt else len(txt)
+            self.spec_edit.setPlainText(txt[start:end].strip())
+        else:
+            self.spec_edit.setPlainText(txt)
+        self.app.append_log("[AI API] Diagram specification extracted into editor.")
+
     def _copy_tag(self):
         kind_u = self._kind.upper()
         body = self.spec_edit.toPlainText().strip()
@@ -165,6 +251,7 @@ class DsaDiagramStudioView(SmoothScrollPage):
         out_png = out_dir / f"custom_{kind}.png"
         use_tpl = self.comp_toggle.isChecked()
         tpl_path = str(self.tpl_cb.currentData() or "")
+        pen_color = self.pen_picker.color()
         try:
             px = int(self.pos_x_e.text().strip() or "700")
             py = int(self.pos_y_e.text().strip() or "1000")
@@ -179,7 +266,7 @@ class DsaDiagramStudioView(SmoothScrollPage):
             "engine = None\n"
             "if dsa.AuthenticHandwritingEngine is not None and dsa.GLYPH_DIR.exists():\n"
             "    engine = dsa.AuthenticHandwritingEngine(glyph_base_dir=dsa.GLYPH_DIR, r_mode='mix')\n"
-            f"img = dsa.render_diagram_from_spec({kind!r}, {spec!r}, engine=engine, max_width=2400, line_spacing=180, target_cap_h=95)\n"
+            f"img = dsa.render_diagram_from_spec({kind!r}, {spec!r}, engine=engine, max_width=2400, line_spacing=180, target_cap_h=95, pen_color={pen_color!r})\n"
             "if img is None:\n"
             "    raise ValueError('Could not parse diagram spec cleanly.')\n"
             f"out_p = Path({str(out_png)!r})\n"
@@ -203,21 +290,28 @@ class DsaDiagramStudioView(SmoothScrollPage):
 
     def _render_all_demos(self):
         out_png = self.backend.workspace / "output_pages" / "dsa_demos" / "dsa_bst_tree.png"
+        pen_color = self.pen_picker.color()
 
         def done(rc):
             if rc == 0 and out_png.exists():
                 self.preview.load_image(out_png)
 
-        self.app.run_background_task("Generate All Demo Diagrams", lambda log: self.backend.run_script("dsa_diagram_renderer.py", ["--type", "all"], log), done)
+        self.app.run_background_task(
+            "Generate All Demo Diagrams",
+            lambda log: self.backend.run_script("dsa_diagram_renderer.py", ["--type", "all", "--pen_color", pen_color], log),
+            done,
+        )
 
     def _gen_specimen_pdf(self):
-        out_pdf = self.backend.workspace / "output_pages" / "DSA_Handwriting_Specimen_Guide.pdf"
+        out_pdf = self.backend.workspace / "output_pages" / "Handwriting_Visual_Guide.pdf"
+        legacy_pdf = self.backend.workspace / "output_pages" / "DSA_Handwriting_Specimen_Guide.pdf"
 
         def done(rc):
-            if rc == 0 and out_pdf.exists():
-                open_path_in_os(out_pdf)
+            target = out_pdf if out_pdf.exists() else legacy_pdf
+            if rc == 0 and target.exists():
+                open_path_in_os(target)
 
-        self.app.run_background_task("Generate 2-Page DSA Copy Guide PDF", lambda log: self.backend.run_script("generate_specimen_pdf.py", [], log), done)
+        self.app.run_background_task("Generate 2-Page Visual Copy Guide PDF", lambda log: self.backend.run_script("generate_specimen_pdf.py", [], log), done)
 
     def refresh_status(self, env: EnvStatus):
         tpls = self.backend.list_template_files()

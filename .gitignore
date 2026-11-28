@@ -18,6 +18,11 @@ __pycache__/
 build/
 develop-eggs/
 dist/
+*.AppImage
+*.tar.gz
+HandwritingAutomator-Linux-*
+HandwritingAutomator-Windows-*
+gui_config.json
 downloads/
 eggs/
 .eggs/
