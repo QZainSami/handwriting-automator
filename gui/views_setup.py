@@ -243,27 +243,42 @@ class WelcomeSetupView(SmoothScrollPage):
         lay.addStretch(1)
 
         # Connect signals
-        self.radio_a.toggled.connect(lambda on: on and self._set_choice("A"))
-        self.radio_b.toggled.connect(lambda on: on and self._set_choice("B"))
-        self.radio_both.toggled.connect(lambda on: on and self._set_choice("BOTH"))
-        self.radio_cuda.toggled.connect(lambda on: on and setattr(self, "_torch_variant", "cuda124"))
-        self.radio_cpu.toggled.connect(lambda on: on and setattr(self, "_torch_variant", "cpu"))
+        self.radio_a.toggled.connect(lambda on: on and self._set_choice("A", apply_live=True))
+        self.radio_b.toggled.connect(lambda on: on and self._set_choice("B", apply_live=True))
+        self.radio_both.toggled.connect(lambda on: on and self._set_choice("BOTH", apply_live=True))
+        self.radio_cuda.toggled.connect(lambda on: on and self._set_torch_variant("cuda124"))
+        self.radio_cpu.toggled.connect(lambda on: on and self._set_torch_variant("cpu"))
         self.card_a.mouseReleaseEvent = lambda _e: self.radio_a.setChecked(True)
         self.card_b.mouseReleaseEvent = lambda _e: self.radio_b.setChecked(True)
 
         self._sync_radios()
 
     def _sync_radios(self):
+        for r in (self.radio_a, self.radio_b, self.radio_both, self.radio_cuda, self.radio_cpu):
+            r.blockSignals(True)
         self.radio_a.setChecked(self._selected_opt == "A")
         self.radio_b.setChecked(self._selected_opt == "B")
         self.radio_both.setChecked(self._selected_opt == "BOTH")
         self.radio_cuda.setChecked(self._torch_variant == "cuda124")
         self.radio_cpu.setChecked(self._torch_variant != "cuda124")
+        for r in (self.radio_a, self.radio_b, self.radio_both, self.radio_cuda, self.radio_cpu):
+            r.blockSignals(False)
         self._refresh_card_borders()
 
-    def _set_choice(self, opt: str):
+    def _set_torch_variant(self, variant: str):
+        self._torch_variant = variant
+        self.backend.config["pytorch_variant"] = variant
+        self.backend.save_config()
+
+    def _set_choice(self, opt: str, apply_live: bool = False):
         self._selected_opt = opt
         self._refresh_card_borders()
+        if apply_live:
+            self.backend.config["selected_option"] = opt
+            self.backend.config["pytorch_variant"] = self._torch_variant
+            self.backend.config["active_options"] = ["A", "B"] if opt == "BOTH" else [opt]
+            self.backend.save_config()
+            self.app.refresh_all_views()
 
     def _refresh_card_borders(self):
         a_on = self._selected_opt in ("A", "BOTH")
@@ -281,7 +296,9 @@ class WelcomeSetupView(SmoothScrollPage):
         )
         if not env.has_nvidia_gpu and not self.backend.config.get("setup_completed"):
             self._torch_variant = "cpu"
+            self.radio_cpu.blockSignals(True)
             self.radio_cpu.setChecked(True)
+            self.radio_cpu.blockSignals(False)
 
         self.badge_a.update_badge("INSTALLED & READY" if env.option_a_ready else "RECOMMENDED (~180 MB)", "green" if env.option_a_ready else "cyan")
         if env.option_b_ready:
@@ -291,7 +308,23 @@ class WelcomeSetupView(SmoothScrollPage):
         else:
             self.badge_b.update_badge("DEEP LEARNING (~4.5+ GB)", "orange")
 
-        self.continue_btn.setText("Environment Ready — Go to Step 1 ->" if (env.option_a_ready or env.option_b_ready) else "Skip / Explore App ->")
+        opt = self._selected_opt
+        opt_lbl = "A + B" if opt == "BOTH" else opt
+        sel_ready = (
+            (opt == "A" and env.option_a_ready)
+            or (opt == "B" and env.option_b_ready)
+            or (opt == "BOTH" and env.option_a_ready and env.option_b_ready)
+        )
+        if sel_ready:
+            self.continue_btn.setText(f"Use Option {opt_lbl} & Go to Step 1 ->")
+            self.install_btn.setText(f"Verify / Reinstall Option {opt_lbl}")
+            self.status_lbl.setText(f"Active Mode: Option {opt_lbl} (Ready)")
+            self.status_lbl.setStyleSheet(f"color: {Palette.GREEN}; font-size: 9pt; background: transparent;")
+        else:
+            self.install_btn.setText(f"Download & Set Up Option {opt_lbl}")
+            self.continue_btn.setText("Skip / Explore App ->")
+            self.status_lbl.setText(f"Selected: Option {opt_lbl} (Download needed)")
+            self.status_lbl.setStyleSheet(f"color: {Palette.YELLOW}; font-size: 9pt; background: transparent;")
 
     def _on_install_clicked(self):
         opt = self._selected_opt

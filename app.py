@@ -353,13 +353,14 @@ class HandwritingAutomatorWindow(QMainWindow):
 
         # Topbar active option badge
         if env.show_option_a and env.show_option_b:
-            self.topbar_opt_pill.update_badge("Option A + B Active", "purple")
+            both_ready = env.option_a_ready and env.option_b_ready
+            self.topbar_opt_pill.update_badge("Option A + B Active" if both_ready else "Option A + B Selected", "purple" if both_ready else "yellow")
         elif env.show_option_b:
-            self.topbar_opt_pill.update_badge("Option B (DiffusionPen)", "orange")
+            self.topbar_opt_pill.update_badge("Option B Active" if env.option_b_ready else "Option B Selected", "orange" if env.option_b_ready else "yellow")
         elif env.option_a_ready:
             self.topbar_opt_pill.update_badge("Option A Active", "cyan")
         else:
-            self.topbar_opt_pill.update_badge("Setup Needed", "yellow")
+            self.topbar_opt_pill.update_badge("Option A Selected", "yellow")
 
         self.nav_rail.set_dot("setup", Palette.GREEN if (env.option_a_ready or env.option_b_ready) else Palette.YELLOW)
         self.nav_rail.set_dot("collect", Palette.GREEN if (env.total_glyphs >= 50 or env.processed_words_count > 0) else Palette.ORANGE)
