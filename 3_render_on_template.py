@@ -739,6 +739,18 @@ class AuthenticHandwritingEngine:
         self.word_glyphs = defaultdict(list)
         self.last_used_indices = defaultdict(int)
         self._fallback_cache: dict = {}
+        self.calibrated_slant = 0.0
+        self.calibrated_spacing_mult = 1.0
+        self.style_profile_pages = 0
+        prof_p = self.glyph_base_dir / "style_profile.json"
+        if prof_p.exists():
+            try:
+                sp = json.loads(prof_p.read_text(encoding="utf-8"))
+                self.calibrated_slant = float(np.clip(float(sp.get("slant_deg", 0.0)), -4.5, 4.5))
+                self.calibrated_spacing_mult = float(np.clip(float(sp.get("word_spacing_mult", 1.0)), 0.82, 1.25))
+                self.style_profile_pages = int(sp.get("pages_analyzed", 0))
+            except Exception:
+                pass
         self.load_glyphs()
 
         # Descender fraction below baseline
@@ -886,6 +898,8 @@ class AuthenticHandwritingEngine:
         print(f"  - Symbols           : {len(self.symbol_glyphs)} classes | {total_s} total variants")
         if total_w > 0:
             print(f"  - Custom Words      : {len(self.word_glyphs)} word(s) | {total_w} total variants")
+        if self.style_profile_pages > 0:
+            print(f"  - Work Style Profile: {self.style_profile_pages} page(s) -> Slant {self.calibrated_slant:+.1f} deg | Spacing {self.calibrated_spacing_mult:.2f}x")
 
     def _pick_variant(self, glyph_list: list, key: str, is_repeated: bool = False) -> Image.Image:
         """Picks a variant from glyph_list and adds subtle natural variation so repeated glyphs never clone."""
@@ -2071,10 +2085,15 @@ def main():
         line_idx = text_line_counter
         text_line_counter += 1
 
-        # Calculate natural page fatigue progression + manual slant offset
+        # Calculate natural page fatigue progression + learned work style + manual slant offset
         page_progress = min(1.0, len(rendered_pages) / float(max(1, total_est_pages - 1)))
-        page_slant = float(args.slant_offset) + (0.0 if args.no_fatigue else (page_progress * 0.70))
-        fatigue_spacing_factor = (1.0 if args.no_fatigue else (1.0 + page_progress * 0.045)) * max(0.55, float(args.word_spacing_scale))
+        learned_slant = 0.0 if args.no_fatigue else (engine.calibrated_slant * 0.50)
+        page_slant = float(args.slant_offset) + learned_slant + (0.0 if args.no_fatigue else (page_progress * 0.70))
+        fatigue_spacing_factor = (
+            (1.0 if args.no_fatigue else (1.0 + page_progress * 0.045))
+            * max(0.55, float(args.word_spacing_scale))
+            * engine.calibrated_spacing_mult
+        )
         fatigue_wander_scale = 1.0 if args.no_fatigue else (1.0 + page_progress * 0.30)
 
         # Check if line is a bullet item, numbered step, part label, or section title

@@ -461,16 +461,16 @@ class CollectHandwritingView(SmoothScrollPage):
         self.var_card.body_layout.addLayout(var_split)
         lay.addWidget(self.var_card)
 
-        # Option B Writing PDFs + Trainer Card (hidden unless Option B active)
+        # Shared Writing PDFs & Work Photos Card (Option A Style/Variant Harvester + Conditional Option B Trainer)
         self.raw_card = CardFrame(
-            "Option B: Your Writing PDFs & DiffusionPen Training (data/raw_assignments/)",
-            "Upload many handwritten pages (~250–800+ words), auto-crop words with TrOCR, and fine-tune DiffusionPen.",
+            "Your Handwritten PDFs & Work Photos (data/raw_assignments/)",
+            "Add PDFs or photos of your real assignments so Option A harvests extra letter/word variations & style rhythm (also used by Option B).",
             badge_text="0 FILES",
         )
 
         raw_btns = QHBoxLayout()
         raw_btns.setSpacing(8)
-        b_add_raw = AnimatedButton("Add Writing PDFs / Photos...", "primary")
+        b_add_raw = AnimatedButton("Add Work PDFs / Photos...", "primary")
         b_add_raw.clicked.connect(self._add_raw_writings)
         b_rm_raw = AnimatedButton("Remove Selected", "secondary")
         b_rm_raw.clicked.connect(self._remove_selected_raw)
@@ -483,13 +483,45 @@ class CollectHandwritingView(SmoothScrollPage):
         self.raw_card.body_layout.addLayout(raw_btns)
 
         self.raw_list = QListWidget()
-        self.raw_list.setFixedHeight(130)
+        self.raw_list.setFixedHeight(120)
         self.raw_card.body_layout.addWidget(self.raw_list)
+
+        # Option A Harvester Bar (shown whenever Option A is active)
+        self.opta_harvest_box = QFrame()
+        self.opta_harvest_box.setObjectName("SubPanel")
+        oh_l = QVBoxLayout(self.opta_harvest_box)
+        oh_l.setContentsMargins(14, 10, 14, 10)
+        oh_l.setSpacing(6)
+        oh_title = QLabel("Option A: Harvest Extra Variants, Style & Words from Work Samples")
+        oh_title.setObjectName("AccentHeading")
+        oh_l.addWidget(oh_title)
+        self.opta_harvest_lbl = QLabel("No work samples harvested yet — drop handwritten PDFs or photos above and click Harvest.")
+        self.opta_harvest_lbl.setObjectName("MonoPill")
+        self.opta_harvest_lbl.setWordWrap(True)
+        oh_l.addWidget(self.opta_harvest_lbl)
+        oh_btns = QHBoxLayout()
+        oh_btns.setSpacing(8)
+        b_harv = AnimatedButton("Harvest Style & Variants Into Option A", "success")
+        b_harv.clicked.connect(self._harvest_opta_work)
+        b_clr_harv = AnimatedButton("Clear Work Variants", "ghost", compact=True)
+        b_clr_harv.clicked.connect(self._clear_opta_work)
+        oh_btns.addWidget(b_harv)
+        oh_btns.addWidget(b_clr_harv)
+        oh_btns.addStretch(1)
+        oh_l.addLayout(oh_btns)
+        self.raw_card.body_layout.addWidget(self.opta_harvest_box)
+
+        # Option B Training Wrap (strictly hidden unless Option B is active!)
+        self.optb_training_wrap = QFrame()
+        self.optb_training_wrap.setStyleSheet("background: transparent;")
+        ob_l = QVBoxLayout(self.optb_training_wrap)
+        ob_l.setContentsMargins(0, 4, 0, 0)
+        ob_l.setSpacing(8)
 
         self.optb_notice = QLabel("")
         self.optb_notice.setObjectName("MonoPill")
         self.optb_notice.setWordWrap(True)
-        self.raw_card.body_layout.addWidget(self.optb_notice)
+        ob_l.addWidget(self.optb_notice)
 
         b_row = QHBoxLayout()
         b_row.setSpacing(12)
@@ -572,7 +604,8 @@ class CollectHandwritingView(SmoothScrollPage):
         fl.addLayout(ft_btns)
         b_row.addWidget(ft_box, 1)
 
-        self.raw_card.body_layout.addLayout(b_row)
+        ob_l.addLayout(b_row)
+        self.raw_card.body_layout.addWidget(self.optb_training_wrap)
         lay.addWidget(self.raw_card)
         lay.addStretch(1)
         enable_file_drop(
@@ -791,6 +824,37 @@ class CollectHandwritingView(SmoothScrollPage):
                 target.unlink(missing_ok=True)
                 self.app.refresh_all_views()
 
+    def _harvest_opta_work(self):
+        files = self.backend.list_raw_assignment_files()
+        if not files:
+            QMessageBox.information(
+                self,
+                "Add Work Files First",
+                "Drop or add PDFs or handwritten assignment photos into the list above first.",
+            )
+            return
+
+        def done(_rc):
+            self.backend.refresh_disk_async(self.app.trigger_refresh_from_thread)
+            self.app.refresh_all_views()
+
+        self.app.run_background_task(
+            "Option A: Harvest Style & Variants from Work",
+            lambda log: self.backend.run_script(
+                "setup_glyphs.py",
+                ["--harvest_work", str(self.backend.workspace / "data" / "raw_assignments"), "--ink", self._ink_mode],
+                log,
+            ),
+            done,
+        )
+
+    def _clear_opta_work(self):
+        self.app.run_background_task(
+            "Clear Work Variants",
+            lambda log: self.backend.run_script("setup_glyphs.py", ["--clear_work_variants"], log),
+            lambda _rc: self.app.refresh_all_views(),
+        )
+
     def _run_prepare_dataset(self):
         env = self.backend.probe_environment()
         if not env.option_b_packages_ready or not env.weight_trocr:
@@ -841,14 +905,27 @@ class CollectHandwritingView(SmoothScrollPage):
     def refresh_status(self, env: EnvStatus):
         self.opt_a_split.setVisible(env.show_option_a)
         self.var_card.setVisible(env.show_option_a)
-        self.raw_card.setVisible(env.show_option_b)
+        self.raw_card.setVisible(True)
+        self.opta_harvest_box.setVisible(env.show_option_a)
+        self.optb_training_wrap.setVisible(env.show_option_b)
 
         if env.show_option_a and env.show_option_b:
-            self.tip_body.setText("Extract 79 core glyphs (Page 1), add custom character/word variations, and upload PDFs for DiffusionPen training.")
+            self.tip_body.setText("Extract 79 core glyphs (Page 1), add custom variations or work PDFs, and fine-tune DiffusionPen.")
         elif env.show_option_b:
             self.tip_body.setText("Upload 5–15+ pages of your handwriting PDFs or photos below to auto-crop words and fine-tune DiffusionPen.")
         else:
-            self.tip_body.setText("Print the 2-page calibration PDF (79 boxes + paragraphs), photograph Page 1, and draw custom letter or word variations.")
+            self.tip_body.setText("Print the 2-page calibration sheet (79 boxes + sentences), draw custom variations, or boost Option A with PDFs/photos of your work.")
+
+        sp = self.backend.read_style_profile()
+        if sp and sp.get("pages_analyzed", 0) > 0:
+            self.opta_harvest_lbl.setText(
+                f"Harvested from {sp.get('pages_analyzed', 0)} page(s) ({sp.get('pdfs_count', 0)} PDF)  |  "
+                f"Slant: {float(sp.get('slant_deg', 0.0)):+.1f}°  |  "
+                f"Spacing: {float(sp.get('word_spacing_mult', 1.0)):.2f}x  |  "
+                f"Letter variants: {sp.get('char_variants_total', 0)} (+{sp.get('words_added', 0)} words)"
+            )
+        else:
+            self.opta_harvest_lbl.setText("Optional: Upload PDFs or photos of your handwritten work above, then click Harvest to learn slant, spacing & extra variants.")
 
         gc = env.glyph_counts
         self.glyph_summary_lbl.setText(

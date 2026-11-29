@@ -685,6 +685,15 @@ class AppBackend:
         if p.exists():
             p.unlink(missing_ok=True)
 
+    def read_style_profile(self) -> dict:
+        prof_p = self.workspace / "data" / "user_glyphs" / "style_profile.json"
+        if prof_p.exists():
+            try:
+                return json.loads(prof_p.read_text(encoding="utf-8"))
+            except Exception:
+                pass
+        return {}
+
     def list_base_glyph_cells(self) -> List[Tuple[str, str, str, Path, bool]]:
         """Returns all 79 calibration cells [(display_char, sub, stem, path, exists), ...]."""
         ug = self.workspace / "data" / "user_glyphs"

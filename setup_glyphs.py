@@ -383,6 +383,56 @@ def extract_glyphs_from_photo(
     return len(extracted)
 
 
+def _segment_ink_lines_and_words(img_bgr: np.ndarray):
+    """Shared local illumination normalization, rule-line suppression, and line-ordered word boxes."""
+    h, w = img_bgr.shape[:2]
+    gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    bg = cv2.GaussianBlur(gray, (0, 0), sigmaX=max(18.0, w * 0.025))
+    bg = np.maximum(bg, 45.0)
+    norm = np.clip((gray / bg) * 250.0, 0, 255)
+    diff = np.maximum(0.0, float(np.percentile(norm, 93)) - norm)
+    ink_bin = ((diff > 36.0).astype(np.uint8)) * 255
+
+    # Remove long horizontal ruled notebook lines cleanly so word boxes separate accurately
+    horiz_k = cv2.getStructuringElement(cv2.MORPH_RECT, (max(45, w // 12), 1))
+    ruled = cv2.morphologyEx(ink_bin, cv2.MORPH_OPEN, horiz_k)
+    ink_bin = cv2.subtract(ink_bin, ruled)
+
+    gap_w = max(8, min(28, int(w * 0.011)))
+    merge_k = cv2.getStructuringElement(cv2.MORPH_RECT, (gap_w, 3))
+    merged = cv2.dilate(ink_bin, merge_k, iterations=1)
+    contours, _ = cv2.findContours(merged, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+
+    raw_boxes = []
+    for cnt in contours:
+        bx, by, bw, bh = cv2.boundingRect(cnt)
+        if bx < int(w * 0.03) or (bx + bw) > int(w * 0.97) or by < int(h * 0.04) or (by + bh) > int(h * 0.97):
+            continue
+        if bw < 16 or bh < 14 or bw > int(w * 0.45) or bh > int(h * 0.14):
+            continue
+        raw_boxes.append((bx, by, bw, bh))
+
+    if not raw_boxes:
+        return ink_bin, []
+
+    med_h = float(np.median([b[3] for b in raw_boxes]))
+    y_tol = max(14.0, med_h * 0.65)
+    raw_boxes.sort(key=lambda b: b[1] + b[3] * 0.5)
+    lines = []
+    for box in raw_boxes:
+        cy = box[1] + box[3] * 0.5
+        if not lines or abs(cy - lines[-1]["cy"]) > y_tol:
+            lines.append({"cy": cy, "boxes": [box]})
+        else:
+            lines[-1]["boxes"].append(box)
+            ys_c = [b[1] + b[3] * 0.5 for b in lines[-1]["boxes"]]
+            lines[-1]["cy"] = float(np.mean(ys_c))
+
+    for ln in lines:
+        ln["boxes"].sort(key=lambda b: b[0])
+    return ink_bin, lines
+
+
 def extract_words_from_page2(
     photo_path: Path,
     glyph_dir: Path = DEFAULT_GLYPH_DIR,
@@ -403,55 +453,12 @@ def extract_words_from_page2(
         raise ValueError(f"Could not read image: {photo_path}")
 
     h, w = img_bgr.shape[:2]
-    gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY).astype(np.float32)
-    bg = cv2.GaussianBlur(gray, (0, 0), sigmaX=max(18.0, w * 0.025))
-    bg = np.maximum(bg, 45.0)
-    norm = np.clip((gray / bg) * 250.0, 0, 255)
-    diff = np.maximum(0.0, float(np.percentile(norm, 93)) - norm)
-    ink_bin = ((diff > 36.0).astype(np.uint8)) * 255
+    _ink_bin, lines = _segment_ink_lines_and_words(img_bgr)
+    ordered_boxes = [box for ln in lines for box in ln["boxes"]]
 
-    # Remove long horizontal ruled notebook lines cleanly so word boxes separate accurately
-    horiz_k = cv2.getStructuringElement(cv2.MORPH_RECT, (max(45, w // 12), 1))
-    ruled = cv2.morphologyEx(ink_bin, cv2.MORPH_OPEN, horiz_k)
-    ink_bin = cv2.subtract(ink_bin, ruled)
-
-    # Group adjacent letters into words while leaving word spaces separate
-    gap_w = max(8, min(28, int(w * 0.011)))
-    merge_k = cv2.getStructuringElement(cv2.MORPH_RECT, (gap_w, 3))
-    merged = cv2.dilate(ink_bin, merge_k, iterations=1)
-    contours, _ = cv2.findContours(merged, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-
-    raw_boxes = []
-    for cnt in contours:
-        bx, by, bw, bh = cv2.boundingRect(cnt)
-        # Skip page margins/borders and noise/huge blocks
-        if bx < int(w * 0.03) or (bx + bw) > int(w * 0.97) or by < int(h * 0.04) or (by + bh) > int(h * 0.97):
-            continue
-        if bw < 18 or bh < 14 or bw > int(w * 0.42) or bh > int(h * 0.14):
-            continue
-        raw_boxes.append((bx, by, bw, bh))
-
-    if not raw_boxes:
+    if not ordered_boxes:
         print("[Page2 Extractor] No clear handwritten word boxes found in photo.")
         return 0
-
-    med_h = float(np.median([b[3] for b in raw_boxes]))
-    y_tol = max(14.0, med_h * 0.65)
-    raw_boxes.sort(key=lambda b: b[1] + b[3] * 0.5)
-    lines = []
-    for box in raw_boxes:
-        cy = box[1] + box[3] * 0.5
-        if not lines or abs(cy - lines[-1]["cy"]) > y_tol:
-            lines.append({"cy": cy, "boxes": [box]})
-        else:
-            lines[-1]["boxes"].append(box)
-            ys_c = [b[1] + b[3] * 0.5 for b in lines[-1]["boxes"]]
-            lines[-1]["cy"] = float(np.mean(ys_c))
-
-    ordered_boxes = []
-    for ln in lines:
-        ln["boxes"].sort(key=lambda b: b[0])
-        ordered_boxes.extend(ln["boxes"])
 
     # Map extracted word crops onto Page 2 reference tokens
     src_text = reference_text.strip() or ("\n".join(TRAINING_SENTENCES) + "\n" + TRAINING_PARAGRAPH_1 + "\n" + TRAINING_PARAGRAPH_2)
@@ -504,6 +511,328 @@ def extract_words_from_page2(
     return saved
 
 
+def _save_word_cutout(words_dir: Path, manifest: dict, word_key: str, crop_bgr: np.ndarray, ink_mode: str, prefix: str = "work") -> bool:
+    """Saves an RGBA word cutout into data/user_glyphs/words/ and registers it in manifest."""
+    import re
+
+    rgba = _cell_to_rgba(crop_bgr, ink_mode=ink_mode)
+    if rgba is None or rgba.width < 12 or rgba.height < 10:
+        return False
+
+    safe_stem = re.sub(r"[^A-Za-z0-9_-]", "_", word_key) or "word"
+    v_i = 1
+    while (words_dir / f"{safe_stem}__{prefix}_{v_i}.png").exists():
+        v_i += 1
+    fname = f"{safe_stem}__{prefix}_{v_i}.png"
+    rgba.save(str(words_dir / fname))
+    has_desc = any(c in "gjpqy" for c in word_key)
+    manifest.setdefault(word_key, []).append({
+        "file": fname,
+        "baseline_ratio": 0.74 if has_desc else 0.88,
+        "cap_ratio": 0.62 if has_desc else 0.76,
+    })
+    return True
+
+
+def clear_harvested_work_samples(glyph_dir: Path = DEFAULT_GLYPH_DIR) -> int:
+    """Removes work-harvested variants (*_work*.png, *__work_*.png) & style_profile.json cleanly."""
+    import json
+
+    removed = 0
+    for sub in ("upper", "lower", "digits", "symbols"):
+        d = glyph_dir / sub
+        if d.exists():
+            for p in d.glob("*_work*.png"):
+                p.unlink(missing_ok=True)
+                removed += 1
+
+    words_dir = glyph_dir / "words"
+    if words_dir.exists():
+        removed_files = set()
+        for p in words_dir.glob("*__work_*.png"):
+            removed_files.add(p.name)
+            p.unlink(missing_ok=True)
+            removed += 1
+        manifest_p = words_dir / "manifest.json"
+        if removed_files and manifest_p.exists():
+            try:
+                manifest = json.loads(manifest_p.read_text(encoding="utf-8"))
+                for k in list(manifest.keys()):
+                    manifest[k] = [e for e in manifest[k] if e.get("file") not in removed_files]
+                    if not manifest[k]:
+                        manifest.pop(k, None)
+                manifest_p.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+            except Exception:
+                pass
+
+    prof_p = glyph_dir / "style_profile.json"
+    if prof_p.exists():
+        prof_p.unlink(missing_ok=True)
+    print(f"[Option A Harvester] Cleared {removed} harvested work variation(s).")
+    return removed
+
+
+def harvest_samples_from_work(
+    raw_dir: Path,
+    glyph_dir: Path = DEFAULT_GLYPH_DIR,
+    ink_mode: str = "original",
+    max_variants_per_char: int = 4,
+) -> dict:
+    """
+    Harvests authentic handwriting style metrics (slant angle, word spacing), isolated character
+    variations matched against the user's Page 1 glyphs, and whole-word cutouts (via optional AI Vision
+    or Option B processed labels when available) from PDFs and assignment photos in raw_dir.
+    Works 100% offline with zero GPU/PyTorch required.
+    """
+    import json
+    import re
+    import fitz  # PyMuPDF
+
+    raw_dir = Path(raw_dir)
+    glyph_dir = Path(glyph_dir)
+    raw_dir.mkdir(parents=True, exist_ok=True)
+
+    # 1. Extract pages from any user work PDFs into extracted_pdf_pages/
+    page_images: list[Path] = []
+    extract_dir = raw_dir / "extracted_pdf_pages"
+    pdf_files = sorted(
+        p for p in raw_dir.rglob("*.pdf")
+        if "extracted_pdf_pages" not in p.parts
+        and "glyph_sheet" not in p.name.lower()
+        and "calibration" not in p.name.lower()
+    )
+    for pdf_p in pdf_files:
+        extract_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            with fitz.open(str(pdf_p)) as doc:
+                mtx = fitz.Matrix(220.0 / 72.0, 220.0 / 72.0)
+                for idx_p, page in enumerate(doc):
+                    out_p = extract_dir / f"{pdf_p.stem}_workpage_{idx_p + 1:03d}.png"
+                    if not out_p.exists():
+                        page.get_pixmap(matrix=mtx).save(str(out_p))
+                    page_images.append(out_p)
+        except Exception as exc:
+            print(f"[Work Harvester] Warning reading PDF {pdf_p.name}: {exc}")
+
+    # Collect standalone handwritten photos (skip calibration sheets)
+    valid_exts = {".jpg", ".jpeg", ".png", ".bmp", ".tiff", ".webp"}
+    seen_imgs = {p.resolve() for p in page_images}
+    for p in sorted(raw_dir.rglob("*")):
+        if p.suffix.lower() in valid_exts and "glyph_sheet" not in p.name.lower() and p.resolve() not in seen_imgs:
+            page_images.append(p)
+            seen_imgs.add(p.resolve())
+
+    # 2. Load distinct user base glyphs as normalized 32x32 templates for offline variant matching
+    skip_ambiguous = {"l", "I", "1", "O", "0"}
+    base_templates: list[tuple[str, str, str, np.ndarray]] = []
+    for sub in ("upper", "lower", "digits"):
+        d = glyph_dir / sub
+        if not d.exists():
+            continue
+        for gp in sorted(d.glob("*.png")):
+            if "_" in gp.stem or gp.stem in skip_ambiguous:
+                continue
+            im = Image.open(gp).convert("RGBA")
+            a = np.array(im)[:, :, 3]
+            if a.size == 0 or np.count_nonzero(a > 30) < 25:
+                continue
+            tpl = cv2.resize(a.astype(np.float32), (32, 32), interpolation=cv2.INTER_AREA)
+            tpl_norm = (tpl - tpl.mean()) / (tpl.std() + 1e-5)
+            base_templates.append((sub, gp.stem, gp.stem, tpl_norm))
+
+    slant_samples = []
+    gap_ratio_samples = []
+    char_added = 0
+    char_counts: dict[str, int] = {}
+    for sub in ("upper", "lower", "digits"):
+        d = glyph_dir / sub
+        if d.exists():
+            for wp in d.glob("*_work*.png"):
+                stem = wp.stem.split("_work")[0]
+                char_counts[stem] = char_counts.get(stem, 0) + 1
+
+    words_dir = glyph_dir / "words"
+    words_dir.mkdir(parents=True, exist_ok=True)
+    manifest_p = words_dir / "manifest.json"
+    manifest = {}
+    if manifest_p.exists():
+        try:
+            manifest = json.loads(manifest_p.read_text(encoding="utf-8"))
+        except Exception:
+            manifest = {}
+    words_added = 0
+
+    # Check optional AI Vision config for optional whole-word line transcription
+    api_cfg = {}
+    cfg_path = glyph_dir.parent.parent / ".cache" / "gui_config.json"
+    if cfg_path.exists():
+        try:
+            cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+            prov = str(cfg.get("api_provider", "disabled")).strip().lower()
+            if prov in ("gemini", "openai", "ollama") and (cfg.get("api_key", "").strip() or prov == "ollama"):
+                api_cfg = cfg
+        except Exception:
+            api_cfg = {}
+
+    # 3. Analyze each page for style metrics, isolated char variants, & optional AI line transcripts
+    ai_lines_budget = 6
+    for img_path in page_images:
+        img_bgr = cv2.imread(str(img_path))
+        if img_bgr is None:
+            continue
+        # Skip accidental Page 1 grid photos that weren't named glyph_sheet
+        if _detect_fiducials(img_bgr) is not None and "workpage" not in img_path.name:
+            continue
+
+        h, w = img_bgr.shape[:2]
+        ink_bin, lines = _segment_ink_lines_and_words(img_bgr)
+        if not lines:
+            continue
+
+        all_boxes = [b for ln in lines for b in ln["boxes"]]
+        med_bh = max(14.0, float(np.median([b[3] for b in all_boxes])))
+
+        # Measure horizontal word gaps -> authentic word spacing multiplier
+        for ln in lines:
+            bs = ln["boxes"]
+            for i in range(1, len(bs)):
+                gap = bs[i][0] - (bs[i - 1][0] + bs[i - 1][2])
+                if 0.15 * med_bh <= gap <= 2.4 * med_bh:
+                    gap_ratio_samples.append(gap / med_bh)
+
+        # Inspect connected components on clean ink mask -> slant + isolated char matches
+        num_l, _lbl, stats, _ = cv2.connectedComponentsWithStats((ink_bin > 0).astype(np.uint8), connectivity=8)
+        for ci in range(1, num_l):
+            cx, cy, cw, ch, area = stats[ci]
+            if area < 28 or ch < 16 or cw < 12 or ch > int(med_bh * 2.2) or cw > int(med_bh * 2.0):
+                continue
+            comp_roi = (ink_bin[cy:cy + ch, cx:cx + cw] > 0).astype(np.float32)
+
+            # Estimate vertical stroke slant on tall components
+            if ch >= 1.25 * cw:
+                ys_i, xs_i = np.where(comp_roi > 0)
+                if len(ys_i) >= 20:
+                    yc = ys_i - ys_i.mean()
+                    xc = xs_i - xs_i.mean()
+                    denom = float(np.sum(yc * yc))
+                    if denom > 1e-3:
+                        ang = float(np.degrees(np.arctan2(-float(np.sum(xc * yc)), denom)))
+                        if -12.0 <= ang <= 12.0:
+                            slant_samples.append(ang)
+
+            # Match isolated single-letter shapes against user's own extracted glyphs
+            if base_templates and 0.35 <= (cw / float(ch)) <= 1.85:
+                cand_32 = cv2.resize(comp_roi * 255.0, (32, 32), interpolation=cv2.INTER_AREA)
+                c_std = cand_32.std()
+                if c_std < 12.0:
+                    continue
+                cand_norm = (cand_32 - cand_32.mean()) / (c_std + 1e-5)
+
+                best_score = -1.0
+                second_score = -1.0
+                best_meta = None
+                for sub, stem, disp, t_norm in base_templates:
+                    sc = float(np.mean(cand_norm * t_norm))
+                    if sc > best_score:
+                        second_score = best_score
+                        best_score = sc
+                        best_meta = (sub, stem, disp)
+                    elif sc > second_score:
+                        second_score = sc
+
+                if best_meta and best_score >= 0.72 and (best_score - second_score) >= 0.08:
+                    sub, stem, _ = best_meta
+                    if char_counts.get(stem, 0) < max_variants_per_char:
+                        crop_bgr = img_bgr[max(0, cy - 3):min(h, cy + ch + 3), max(0, cx - 3):min(w, cx + cw + 3)]
+                        rgba = _cell_to_rgba(crop_bgr, ink_mode=ink_mode)
+                        if rgba is not None and rgba.width >= 10 and rgba.height >= 12:
+                            out_idx = 1
+                            while (glyph_dir / sub / f"{stem}_work{out_idx}.png").exists():
+                                out_idx += 1
+                            rgba.save(str(glyph_dir / sub / f"{stem}_work{out_idx}.png"))
+                            char_counts[stem] = char_counts.get(stem, 0) + 1
+                            char_added += 1
+
+        # Optional AI Vision API line transcription for whole-word cutouts
+        if api_cfg and ai_lines_budget > 0:
+            try:
+                from gui.api_helper import call_text_or_vision
+                tmp_line = words_dir / "_tmp_ai_line.png"
+                for ln in lines:
+                    if ai_lines_budget <= 0 or len(ln["boxes"]) < 2:
+                        break
+                    x1 = max(0, min(b[0] for b in ln["boxes"]) - 8)
+                    y1 = max(0, min(b[1] for b in ln["boxes"]) - 8)
+                    x2 = min(w, max(b[0] + b[2] for b in ln["boxes"]) + 8)
+                    y2 = min(h, max(b[1] + b[3] for b in ln["boxes"]) + 8)
+                    cv2.imwrite(str(tmp_line), img_bgr[y1:y2, x1:x2])
+                    ai_lines_budget -= 1
+                    txt = call_text_or_vision(
+                        api_cfg["api_provider"],
+                        api_cfg.get("api_key", ""),
+                        api_cfg.get("api_model", ""),
+                        "Transcribe this single line of handwriting accurately with normal spaces. Reply ONLY with the exact plain text.",
+                        base_url=api_cfg.get("api_base_url", ""),
+                        image_path=tmp_line,
+                    )
+                    toks = [re.sub(r'^[\"\'\(]+|[\"\'\),.;:!?\]]+$', '', t).strip() for t in txt.split()]
+                    toks = [t for t in toks if t]
+                    if len(toks) == len(ln["boxes"]):
+                        for tok, (bx, by, bw, bh) in zip(toks, ln["boxes"]):
+                            if len(tok) >= 2 and any(c.isalpha() for c in tok):
+                                crop_bgr = img_bgr[max(0, by - 4):min(h, by + bh + 4), max(0, bx - 4):min(w, bx + bw + 4)]
+                                if _save_word_cutout(words_dir, manifest, tok, crop_bgr, ink_mode=ink_mode, prefix="work"):
+                                    words_added += 1
+                tmp_line.unlink(missing_ok=True)
+            except Exception as exc:
+                print(f"[Work Harvester] AI line pass skipped: {exc}")
+
+    # 4. Also reuse labeled words from data/processed_dataset/labels.txt if user ran Option B prep
+    proc_dir = glyph_dir.parent / "processed_dataset"
+    labels_p = proc_dir / "labels.txt"
+    if labels_p.exists() and (proc_dir / "words").exists():
+        for raw_ln in labels_p.read_text(encoding="utf-8", errors="replace").splitlines():
+            parts = [p.strip() for p in raw_ln.split(",")]
+            if len(parts) < 3:
+                continue
+            fname_w, _wid, label_w = parts[0], parts[1], parts[2]
+            if not (2 <= len(label_w) <= 16 and any(c.isalpha() for c in label_w)):
+                continue
+            src_w = proc_dir / "words" / fname_w
+            if src_w.exists():
+                crop_bgr = cv2.imread(str(src_w))
+                if crop_bgr is not None and len(manifest.get(label_w, [])) < 3:
+                    if _save_word_cutout(words_dir, manifest, label_w, crop_bgr, ink_mode=ink_mode, prefix="work"):
+                        words_added += 1
+
+    manifest_p.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+
+    # Compute calm, bounded handwriting rhythm metrics from real samples
+    med_slant = float(np.clip(np.median(slant_samples), -4.5, 4.5)) if slant_samples else 0.0
+    if gap_ratio_samples:
+        med_gap = float(np.median(gap_ratio_samples))
+        spacing_mult = float(np.clip(med_gap / 0.58, 0.82, 1.25))
+    else:
+        spacing_mult = 1.0
+
+    profile = {
+        "pages_analyzed": len(page_images),
+        "pdfs_count": len(pdf_files),
+        "slant_deg": round(med_slant, 2),
+        "word_spacing_mult": round(spacing_mult, 3),
+        "char_variants_total": int(sum(char_counts.values())),
+        "char_variants_added": int(char_added),
+        "words_added": int(words_added),
+    }
+    (glyph_dir / "style_profile.json").write_text(json.dumps(profile, indent=2), encoding="utf-8")
+    print(
+        f"[Option A Harvester] Analyzed {profile['pages_analyzed']} page(s) ({profile['pdfs_count']} PDF) -> "
+        f"Slant {profile['slant_deg']:+.1f} deg | Spacing {profile['word_spacing_mult']:.2f}x | "
+        f"+{char_added} letter variant(s), +{words_added} word(s)."
+    )
+    return profile
+
+
 def main():
     parser = argparse.ArgumentParser(description="Handwriting Calibration Sheet Generator & Glyph Extractor")
     parser.add_argument("--create_sheet", action="store_true",
@@ -516,18 +845,25 @@ def main():
                         help="Path to handwritten Page 2 sentences/paragraphs photo to auto-extract whole words")
     parser.add_argument("--page2_text", type=str, default="",
                         help="Optional transcript matching lines in --extract_page2 photo")
+    parser.add_argument("--harvest_work", type=str, default=None,
+                        help="Folder of real handwritten PDFs/photos to extract style profile, char variants & words into Option A")
+    parser.add_argument("--clear_work_variants", action="store_true",
+                        help="Remove harvested work variations & style_profile.json (preserves Page 1 sheet & Sketch Pad)")
     parser.add_argument("--glyph_dir", type=str, default=str(DEFAULT_GLYPH_DIR),
                         help="Destination folder for extracted glyphs (default: data/user_glyphs)")
     parser.add_argument("--ink", type=str, default="original", choices=["original", "blue", "black"],
                         help="Ink color preservation mode (original, blue, or black)")
     args = parser.parse_args()
 
-    if not args.create_sheet and not args.extract and not args.extract_page2:
+    if not args.create_sheet and not args.extract and not args.extract_page2 and not args.harvest_work and not args.clear_work_variants:
         parser.print_help()
         return
 
     if args.create_sheet:
         create_calibration_sheet(Path(args.sheet_out))
+
+    if args.clear_work_variants:
+        clear_harvested_work_samples(Path(args.glyph_dir))
 
     if args.extract:
         extract_glyphs_from_photo(Path(args.extract), Path(args.glyph_dir), ink_mode=args.ink)
@@ -538,6 +874,13 @@ def main():
             Path(args.glyph_dir),
             ink_mode=args.ink,
             reference_text=args.page2_text,
+        )
+
+    if args.harvest_work:
+        harvest_samples_from_work(
+            Path(args.harvest_work),
+            Path(args.glyph_dir),
+            ink_mode=args.ink,
         )
 
 
