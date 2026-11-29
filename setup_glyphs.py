@@ -254,21 +254,30 @@ def _detect_fiducials(img_bgr: np.ndarray) -> np.ndarray:
 
 
 def _cell_to_rgba(crop_bgr: np.ndarray, ink_mode: str = "original") -> Image.Image:
-    """Strips paper background and light guide lines, returning tight RGBA ink glyph."""
+    """Normalizes local illumination/shadows, strips paper & faint guides, returning tight RGBA ink glyph."""
     gray = cv2.cvtColor(crop_bgr, cv2.COLOR_BGR2GRAY)
     rgb = cv2.cvtColor(crop_bgr, cv2.COLOR_BGR2RGB)
     h, w = gray.shape
+    if h < 4 or w < 4:
+        return None
 
-    paper_val = float(np.percentile(gray, 90))
-    diff = np.maximum(0.0, paper_val - gray.astype(float))
+    # Local illumination normalization prevents desk-lamp/hand shadows from leaving grey box halos
+    sig = max(10.0, min(h, w) * 0.28)
+    bg_est = cv2.GaussianBlur(gray.astype(np.float32), (0, 0), sigmaX=sig, sigmaY=sig)
+    bg_est = np.maximum(bg_est, 45.0)
+    norm_gray = np.clip((gray.astype(np.float32) / bg_est) * 250.0, 0, 255)
 
-    alpha = np.clip((diff - 38.0) / 72.0 * 255.0, 0, 255).astype(np.uint8)
-    alpha[alpha < 28] = 0
+    paper_val = float(np.percentile(norm_gray, 92))
+    diff = np.maximum(0.0, paper_val - norm_gray)
+
+    alpha = np.clip((diff - 34.0) / 68.0 * 255.0, 0, 255).astype(np.uint8)
+    alpha[alpha < 26] = 0
 
     num_labels, labels, stats, _ = cv2.connectedComponentsWithStats((alpha > 20).astype(np.uint8))
     clean_mask = np.zeros_like(alpha, dtype=np.uint8)
+    min_area = 12 if min(h, w) < 55 else 20
     for i in range(1, num_labels):
-        if stats[i, cv2.CC_STAT_AREA] >= 22:
+        if stats[i, cv2.CC_STAT_AREA] >= min_area:
             clean_mask[labels == i] = 1
     alpha[clean_mask == 0] = 0
 
@@ -374,6 +383,127 @@ def extract_glyphs_from_photo(
     return len(extracted)
 
 
+def extract_words_from_page2(
+    photo_path: Path,
+    glyph_dir: Path = DEFAULT_GLYPH_DIR,
+    ink_mode: str = "original",
+    reference_text: str = "",
+) -> int:
+    """
+    Auto-extracts written whole-word cutouts from a Page 2 training photo (or notebook sheet
+    matching Page 2 sentences/paragraphs) into data/user_glyphs/words/ + manifest.json.
+    """
+    import json
+    import re
+
+    if not photo_path.exists():
+        raise FileNotFoundError(f"Page 2 photo not found: {photo_path}")
+    img_bgr = cv2.imread(str(photo_path))
+    if img_bgr is None:
+        raise ValueError(f"Could not read image: {photo_path}")
+
+    h, w = img_bgr.shape[:2]
+    gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    bg = cv2.GaussianBlur(gray, (0, 0), sigmaX=max(18.0, w * 0.025))
+    bg = np.maximum(bg, 45.0)
+    norm = np.clip((gray / bg) * 250.0, 0, 255)
+    diff = np.maximum(0.0, float(np.percentile(norm, 93)) - norm)
+    ink_bin = ((diff > 36.0).astype(np.uint8)) * 255
+
+    # Remove long horizontal ruled notebook lines cleanly so word boxes separate accurately
+    horiz_k = cv2.getStructuringElement(cv2.MORPH_RECT, (max(45, w // 12), 1))
+    ruled = cv2.morphologyEx(ink_bin, cv2.MORPH_OPEN, horiz_k)
+    ink_bin = cv2.subtract(ink_bin, ruled)
+
+    # Group adjacent letters into words while leaving word spaces separate
+    gap_w = max(8, min(28, int(w * 0.011)))
+    merge_k = cv2.getStructuringElement(cv2.MORPH_RECT, (gap_w, 3))
+    merged = cv2.dilate(ink_bin, merge_k, iterations=1)
+    contours, _ = cv2.findContours(merged, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+
+    raw_boxes = []
+    for cnt in contours:
+        bx, by, bw, bh = cv2.boundingRect(cnt)
+        # Skip page margins/borders and noise/huge blocks
+        if bx < int(w * 0.03) or (bx + bw) > int(w * 0.97) or by < int(h * 0.04) or (by + bh) > int(h * 0.97):
+            continue
+        if bw < 18 or bh < 14 or bw > int(w * 0.42) or bh > int(h * 0.14):
+            continue
+        raw_boxes.append((bx, by, bw, bh))
+
+    if not raw_boxes:
+        print("[Page2 Extractor] No clear handwritten word boxes found in photo.")
+        return 0
+
+    med_h = float(np.median([b[3] for b in raw_boxes]))
+    y_tol = max(14.0, med_h * 0.65)
+    raw_boxes.sort(key=lambda b: b[1] + b[3] * 0.5)
+    lines = []
+    for box in raw_boxes:
+        cy = box[1] + box[3] * 0.5
+        if not lines or abs(cy - lines[-1]["cy"]) > y_tol:
+            lines.append({"cy": cy, "boxes": [box]})
+        else:
+            lines[-1]["boxes"].append(box)
+            ys_c = [b[1] + b[3] * 0.5 for b in lines[-1]["boxes"]]
+            lines[-1]["cy"] = float(np.mean(ys_c))
+
+    ordered_boxes = []
+    for ln in lines:
+        ln["boxes"].sort(key=lambda b: b[0])
+        ordered_boxes.extend(ln["boxes"])
+
+    # Map extracted word crops onto Page 2 reference tokens
+    src_text = reference_text.strip() or ("\n".join(TRAINING_SENTENCES) + "\n" + TRAINING_PARAGRAPH_1 + "\n" + TRAINING_PARAGRAPH_2)
+    ref_tokens = []
+    for raw_t in src_text.split():
+        cleaned = re.sub(r'^[\"\'\(\[#•]+|[\"\'\),.;:!?\]]+$', '', raw_t).strip()
+        if cleaned and any(c.isalpha() for c in cleaned) and 2 <= len(cleaned) <= 16:
+            ref_tokens.append(cleaned)
+
+    words_dir = glyph_dir / "words"
+    words_dir.mkdir(parents=True, exist_ok=True)
+    manifest_p = words_dir / "manifest.json"
+    manifest = {}
+    if manifest_p.exists():
+        try:
+            manifest = json.loads(manifest_p.read_text(encoding="utf-8"))
+        except Exception:
+            manifest = {}
+
+    pair_count = min(len(ordered_boxes), len(ref_tokens))
+    saved = 0
+    seen_words = set()
+    for idx in range(pair_count):
+        word_key = ref_tokens[idx]
+        if word_key in seen_words and idx > 12:
+            continue
+        bx, by, bw, bh = ordered_boxes[idx]
+        crop = img_bgr[max(0, by - 4):min(h, by + bh + 4), max(0, bx - 4):min(w, bx + bw + 4)]
+        rgba = _cell_to_rgba(crop, ink_mode=ink_mode)
+        if rgba is None or rgba.width < 12 or rgba.height < 10:
+            continue
+
+        safe_stem = re.sub(r"[^A-Za-z0-9_-]", "_", word_key) or "word"
+        v_i = 1
+        while (words_dir / f"{safe_stem}__p2_{v_i}.png").exists():
+            v_i += 1
+        fname = f"{safe_stem}__p2_{v_i}.png"
+        rgba.save(str(words_dir / fname))
+        has_desc = any(c in "gjpqy" for c in word_key)
+        manifest.setdefault(word_key, []).append({
+            "file": fname,
+            "baseline_ratio": 0.74 if has_desc else 0.88,
+            "cap_ratio": 0.62 if has_desc else 0.76,
+        })
+        seen_words.add(word_key)
+        saved += 1
+
+    manifest_p.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    print(f"[Page2 Extractor] Auto-extracted {saved} whole-word variation(s) into {words_dir}")
+    return saved
+
+
 def main():
     parser = argparse.ArgumentParser(description="Handwriting Calibration Sheet Generator & Glyph Extractor")
     parser.add_argument("--create_sheet", action="store_true",
@@ -382,13 +512,17 @@ def main():
                         help="Output path for calibration sheet PDF")
     parser.add_argument("--extract", type=str, default=None,
                         help="Path to filled Page 1 calibration sheet photo (.jpg/.png) to extract glyphs")
+    parser.add_argument("--extract_page2", type=str, default=None,
+                        help="Path to handwritten Page 2 sentences/paragraphs photo to auto-extract whole words")
+    parser.add_argument("--page2_text", type=str, default="",
+                        help="Optional transcript matching lines in --extract_page2 photo")
     parser.add_argument("--glyph_dir", type=str, default=str(DEFAULT_GLYPH_DIR),
                         help="Destination folder for extracted glyphs (default: data/user_glyphs)")
     parser.add_argument("--ink", type=str, default="original", choices=["original", "blue", "black"],
                         help="Ink color preservation mode (original, blue, or black)")
     args = parser.parse_args()
 
-    if not args.create_sheet and not args.extract:
+    if not args.create_sheet and not args.extract and not args.extract_page2:
         parser.print_help()
         return
 
@@ -397,6 +531,14 @@ def main():
 
     if args.extract:
         extract_glyphs_from_photo(Path(args.extract), Path(args.glyph_dir), ink_mode=args.ink)
+
+    if args.extract_page2:
+        extract_words_from_page2(
+            Path(args.extract_page2),
+            Path(args.glyph_dir),
+            ink_mode=args.ink,
+            reference_text=args.page2_text,
+        )
 
 
 if __name__ == "__main__":

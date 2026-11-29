@@ -61,49 +61,6 @@ PEN_COLOR_PRESETS = {
     "original": None,
     "blue": (32, 75, 215),
     "royal_blue": (32, 75, 215),
-    "navy": (20, 38, 128),
-    "gel_blue": (24, 92, 238),
-    "black": (28, 30, 36),
-    "red": (185, 34, 42),
-    "green": (24, 130, 68),
-    "purple": (108, 48, 178),
-}
-
-
-def parse_pen_color(spec: str):
-    """Parses preset ink color name or '#RRGGBB' hex into (R, G, B), or None for 'original'."""
-    if not spec:
-        return None
-    low = spec.strip().lower()
-    if low in PEN_COLOR_PRESETS:
-        return PEN_COLOR_PRESETS[low]
-    if low.startswith("#") and len(low) == 7:
-        try:
-            return (int(low[1:3], 16), int(low[3:5], 16), int(low[5:7], 16))
-        except ValueError:
-            return None
-    return None
-
-
-def recolor_glyph_rgba(img: Image.Image, target_rgb: tuple) -> Image.Image:
-    """Recolors a transparent RGBA glyph smoothly while preserving pen-pressure shading."""
-    arr = np.array(img.convert("RGBA")).astype(np.float32)
-    alpha = arr[:, :, 3]
-    mask = alpha > 25
-    if not np.any(mask):
-        return img
-    lum = 0.299 * arr[:, :, 0] + 0.587 * arr[:, :, 1] + 0.114 * arr[:, :, 2]
-    med_lum = float(np.median(lum[mask]))
-    shade = np.clip(lum / max(40.0, med_lum), 0.55, 1.30)
-    out = arr.copy()
-    for c in range(3):
-        out[:, :, c] = np.clip(target_rgb[c] * shade, 0, 255)
-    return Image.fromarray(out.astype(np.uint8), mode="RGBA")
-
-PEN_COLOR_PRESETS = {
-    "original": None,
-    "blue": (32, 75, 215),
-    "royal_blue": (32, 75, 215),
     "gel_blue": (22, 92, 238),
     "navy": (20, 38, 128),
     "black": (28, 30, 36),
@@ -124,12 +81,12 @@ def parse_pen_color(spec: str = "original") -> Optional[Tuple[int, int, int]]:
         try:
             return (int(s[1:3], 16), int(s[3:5], 16), int(s[5:7], 16))
         except ValueError:
-            pass
+            return None
     return None
 
 
 def recolor_glyph_rgba(img: Image.Image, target_rgb: Tuple[int, int, int]) -> Image.Image:
-    """Recolors an RGBA handwriting glyph while preserving pressure/depth shading."""
+    """Recolors an RGBA handwriting glyph while preserving pen-pressure shading."""
     arr = np.array(img.convert("RGBA")).astype(np.float32)
     alpha = arr[:, :, 3]
     mask = alpha > 25
@@ -187,10 +144,23 @@ def find_input_document(requested_path: str = None) -> Path:
     )
 
 
+_SUP_MAP = {"⁰": "0", "¹": "1", "²": "2", "³": "3", "⁴": "4", "⁵": "5", "⁶": "6", "⁷": "7", "⁸": "8", "⁹": "9", "ⁿ": "n", "ⁱ": "i"}
+_SUB_MAP = {"₀": "0", "₁": "1", "₂": "2", "₃": "3", "₄": "4", "₅": "5", "₆": "6", "₇": "7", "₈": "8", "₉": "9", "ᵢ": "i", "ⱼ": "j", "ₖ": "k", "ₙ": "n"}
+
+
+def _replace_unicode_scripts(text: str) -> str:
+    text = re.sub(r"[⁰¹²³⁴⁵⁶⁷⁸⁹ⁿⁱ]+", lambda m: "^{" + "".join(_SUP_MAP[c] for c in m.group(0)) + "}", text)
+    text = re.sub(r"[₀₁₂₃₄₅₆₇₈₉ᵢⱼₖₙ]+", lambda m: "_{" + "".join(_SUB_MAP[c] for c in m.group(0)) + "}", text)
+    return text
+
+
 def _normalize_extracted_line(text: str) -> str:
-    """Normalizes quotes, tabs, spacing, and stray space before colons."""
+    """Normalizes quotes, tabs, math operators/scripts, spacing, and stray space before colons."""
     text = text.replace("\ufeff", "").replace("Ã¢â‚¬Â¢", "•")
     text = text.replace("“", "\"").replace("”", "\"").replace("‘", "'").replace("’", "'")
+    text = text.replace("→", "->").replace("←", "<-").replace("−", "-").replace("–", "-").replace("—", "-")
+    text = text.replace("≤", "<=").replace("≥", ">=").replace("≠", "!=")
+    text = _replace_unicode_scripts(text)
     text = text.replace("\t", " ")
     text = " ".join(text.split())
     text = re.sub(r"\s+:", ":", text)
@@ -199,8 +169,8 @@ def _normalize_extracted_line(text: str) -> str:
 
 def _parse_text_sequence_to_items(raw_lines: list) -> list:
     """
-    Converts raw text lines into structured items ('text' paragraphs or 'diagram' specs)
-    supporting fenced ```tree/graph/table/array blocks, inline [TREE:...], and markdown pipe tables.
+    Converts raw text lines into structured items ('text', 'code', or 'diagram' specs)
+    supporting fenced diagram blocks, fenced code blocks, inline [TREE:...], headings, and markdown tables.
     """
     items = []
     i = 0
@@ -226,6 +196,19 @@ def _parse_text_sequence_to_items(raw_lines: list) -> list:
                 items.append({"type": "diagram", "kind": kind, "data": payload})
             continue
 
+        # 1b. General fenced code block (```python / ```cpp / ```)
+        if raw.startswith("```"):
+            lang = raw[3:].strip()
+            code_lines = []
+            i += 1
+            while i < n and not raw_lines[i].strip().startswith("```"):
+                code_lines.append(raw_lines[i].rstrip())
+                i += 1
+            i += 1  # consume closing ```
+            if any(ln.strip() for ln in code_lines):
+                items.append({"type": "code", "lang": lang, "lines": code_lines})
+            continue
+
         # 2. Inline tag: [TREE: ...] / [GRAPH: ...] / [ARRAY: ...]
         m_tag = re.match(r"^\[(TREE|GRAPH|TABLE|ARRAY):\s*(.+)\]$", raw, re.IGNORECASE)
         if m_tag:
@@ -245,9 +228,16 @@ def _parse_text_sequence_to_items(raw_lines: list) -> list:
                 i = j
                 continue
 
-        clean = _normalize_extracted_line(raw)
+        # 4. Markdown headings (# / ## / ###)
+        m_md_hdr = re.match(r"^#{1,4}\s+(.+)$", raw)
+        is_md_hdr = bool(m_md_hdr)
+        raw_clean_src = m_md_hdr.group(1) if m_md_hdr else raw
+        clean = _normalize_extracted_line(raw_clean_src)
         if clean:
-            items.append({"type": "text", "text": clean})
+            item = {"type": "text", "text": clean}
+            if is_md_hdr:
+                item["is_heading"] = True
+            items.append(item)
         i += 1
     return items
 
@@ -300,12 +290,36 @@ def _extract_docx_items(doc_path: Path) -> list:
         for child in list(body):
             tag = child.tag.split("}")[-1]
             if tag == "p":
-                raw_text = "".join(t.text or "" for t in child.findall(".//" + W + "t"))
+                # Reconstruct text while preserving **bold** runs uniformly with Markdown
+                chunks = []
+                in_bold = False
+                for r in child.findall(".//" + W + "r"):
+                    r_txt = "".join(t.text or "" for t in r.findall(".//" + W + "t"))
+                    if not r_txt:
+                        continue
+                    rPr = r.find(W + "rPr")
+                    b_el = rPr.find(W + "b") if rPr is not None else None
+                    is_b = (b_el is not None) and (b_el.attrib.get(W + "val", "1") not in ("0", "false", "False"))
+                    if is_b and not in_bold:
+                        chunks.append("**")
+                        in_bold = True
+                    elif not is_b and in_bold:
+                        chunks.append("**")
+                        in_bold = False
+                    chunks.append(r_txt)
+                if in_bold:
+                    chunks.append("**")
+                raw_text = "".join(chunks) if chunks else "".join(t.text or "" for t in child.findall(".//" + W + "t"))
                 clean = _normalize_extracted_line(raw_text)
                 if not clean:
                     continue
 
                 pPr = child.find(W + "pPr")
+                pStyle = pPr.find(W + "pStyle") if pPr is not None else None
+                if pStyle is not None and "heading" in (pStyle.attrib.get(W + "val", "").lower()):
+                    if not clean.startswith("#"):
+                        clean = f"## {clean}"
+
                 numPr = pPr.find(W + "numPr") if pPr is not None else None
                 if numPr is not None:
                     nid_el = numPr.find(W + "numId")
@@ -389,12 +403,11 @@ def extract_content_lines(doc_path: Path) -> list:
     return [it["text"] for it in extract_document_items(doc_path) if it["type"] == "text"]
 
 
-def blend_ink_onto_page(page_arr: np.ndarray, ink_img: Image.Image, x: int, y: int):
+def blend_ink_onto_page(page_arr: np.ndarray, ink_img: Image.Image, x: int, y: int, ink_opacity: float = 1.0):
     """
     Physically blends translucent ballpoint ink onto notebook paper.
     Paper fibers, texture, and ruled notebook lines naturally show through
-    the translucent royal blue dye, eliminating artificial opaque cutout edges.
-    Boundary safe with sub-pixel integer clipping.
+    the translucent dye, eliminating artificial opaque cutout edges.
     """
     if ink_img is None:
         return
@@ -417,6 +430,8 @@ def blend_ink_onto_page(page_arr: np.ndarray, ink_img: Image.Image, x: int, y: i
 
     ink_arr = np.array(ink_img)[gy1:gy2, gx1:gx2]
     alpha = ink_arr[:, :, 3:4].astype(float) / 255.0
+    if ink_opacity != 1.0:
+        alpha = np.clip(alpha * float(ink_opacity), 0.0, 1.0)
     if not np.any(alpha > 0.02):
         return
 
@@ -428,6 +443,30 @@ def blend_ink_onto_page(page_arr: np.ndarray, ink_img: Image.Image, x: int, y: i
     mult_rgb = (bg_rgb * ink_rgb) / 255.0 * 1.12
     blended = np.clip(bg_rgb * (1.0 - alpha) + mult_rgb * alpha, 0, 255).astype(np.uint8)
     page_arr[y1:y2, x1:x2] = blended
+
+
+def apply_bold_double_stroke(word_img: Image.Image, ink_rgb: tuple = (32, 75, 215)) -> Image.Image:
+    """
+    Simulates firm ballpoint double-stroke realism for **bold** runs and major headings:
+    adds a slightly darkened sub-pixel offset stroke pass without artificial blur.
+    """
+    if word_img is None:
+        return None
+    w, h = word_img.size
+    dx = max(1, min(3, int(round(h * 0.024))))
+    dy = 1 if h >= 42 else 0
+    dark_rgb = tuple(max(0, int(c * 0.78)) for c in ink_rgb)
+    heavy = recolor_glyph_rgba(word_img, dark_rgb)
+    h_arr = np.array(heavy)
+    h_arr[:, :, 3] = np.clip(h_arr[:, :, 3].astype(np.float32) * 0.62, 0, 255).astype(np.uint8)
+    heavy = Image.fromarray(h_arr, mode="RGBA")
+
+    canvas = Image.new("RGBA", (w + dx, h + dy), (0, 0, 0, 0))
+    canvas.paste(word_img, (0, 0), word_img)
+    canvas = Image.alpha_composite(canvas, Image.new("RGBA", canvas.size, (0, 0, 0, 0)))
+    overlay = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+    overlay.paste(heavy, (dx, dy), heavy)
+    return Image.alpha_composite(canvas, overlay)
 
 
 def draw_handwritten_underline(page_arr: np.ndarray, x1: int, x2: int, y: int, slope: float = 0.0, ink_rgb: tuple = (32, 75, 215)):
@@ -587,6 +626,21 @@ def apply_photorealistic_optics(page_arr: np.ndarray, page_side: str = "left") -
     return np.clip(page_float, 0, 255).astype(np.uint8)
 
 
+def apply_scanner_clean_mode(page_arr: np.ndarray) -> np.ndarray:
+    """
+    Optional Scanner / Flat-White PDF Mode:
+    flattens uneven camera shadows into crisp clean white paper while keeping ink & ruled lines sharp.
+    """
+    arr = page_arr.astype(np.float32)
+    # Estimate smooth illumination field across the page
+    bg = cv2.GaussianBlur(arr, (0, 0), sigmaX=55, sigmaY=55)
+    bg = np.maximum(bg, 65.0)
+    lifted = (arr / bg) * 252.0
+    # Slight S-curve contrast boost near crisp ink while holding bright paper white
+    lifted = 252.0 - np.power(np.clip((252.0 - lifted) / 252.0, 0.0, 1.0), 0.90) * 252.0 * 1.06
+    return np.clip(lifted, 0, 255).astype(np.uint8)
+
+
 def draw_page_number(page_arr: np.ndarray, engine, page_num: int, page_side: str, t_name: str):
     """
     Draws an authentic handwritten page number ('Page 1', 'Page 2', etc.) in the outer header corner.
@@ -659,21 +713,32 @@ def apply_ballpoint_micro_physics(word_img: Image.Image, ink_rgb: tuple = (32, 7
 
 class AuthenticHandwritingEngine:
     """
-    Personal handwriting generation engine using authentic royal blue ballpoint pen glyphs
-    extracted directly from the user's handwriting specimen.
-    Supports multi-variant selection to prevent identical cloned letters (ee, tt, oo, ll, ss, aa).
+    Personal handwriting generation engine using authentic ballpoint pen glyphs
+    extracted from the user's calibration sheet, optional DiffusionPen neural synthesis,
+    math sub/superscript layout, bold double-stroke pressure, and vector symbol fallbacks.
     """
-    def __init__(self, glyph_base_dir: Path = GLYPH_DIR, r_mode: str = "mix", pen_color: str = "original"):
+    def __init__(
+        self,
+        glyph_base_dir: Path = GLYPH_DIR,
+        r_mode: str = "mix",
+        pen_color: str = "original",
+        heading_pen_color: str = "",
+        diffusion_synth=None,
+    ):
         self.glyph_base_dir = Path(glyph_base_dir)
         self.r_mode = r_mode
         self.pen_rgb = parse_pen_color(pen_color)
+        self.heading_pen_rgb = parse_pen_color(heading_pen_color) if heading_pen_color and heading_pen_color.lower() not in ("same", "none") else None
         self.active_ink_rgb = self.pen_rgb or (32, 75, 215)
+        self.active_heading_rgb = self.heading_pen_rgb or self.active_ink_rgb
+        self.diffusion_synth = diffusion_synth
         self.upper_glyphs = defaultdict(list)
         self.lower_glyphs = defaultdict(list)
         self.digit_glyphs = defaultdict(list)
         self.symbol_glyphs = defaultdict(list)
         self.word_glyphs = defaultdict(list)
         self.last_used_indices = defaultdict(int)
+        self._fallback_cache: dict = {}
         self.load_glyphs()
 
         # Descender fraction below baseline
@@ -692,19 +757,25 @@ class AuthenticHandwritingEngine:
             "\"": 0.64,
             "'": 0.64,
             "-": 0.35,
-            "–": 0.35,
-            "—": 0.35,
-            "=": 0.35,
-            "•": 0.34
+            "~": 0.36,
+            "=": 0.30,
+            "•": 0.34,
+            "^": 0.62,
+            "*": 0.46,
+            "<": 0.16,
+            ">": 0.16,
         }
 
         self.punct_map = {
             ".": "dot", ",": "comma", "!": "exclam", "?": "question",
-            ":": "colon", ";": "semicolon", "-": "minus", "_": "minus",
+            ":": "colon", ";": "semicolon", "-": "minus", "_": "underscore",
             "+": "plus", "=": "equal", "/": "slash", "(": "lparen",
             ")": "rparen", "%": "percent", "$": "dollar", "\"": "quote",
-            "'": "squote", "•": "bullet", "*": "bullet", "—": "dash",
-            "[": "bracket_l", "]": "bracket_r", "#": "hashtag", "@": "at"
+            "'": "squote", "•": "bullet", "*": "asterisk", "<": "lt",
+            ">": "gt", "[": "bracket_l", "]": "bracket_r", "{": "brace_l",
+            "}": "brace_r", "#": "hashtag", "@": "at", "&": "ampersand",
+            "~": "tilde", "\\": "backslash", "|": "pipe", "^": "caret",
+            "×": "times", "÷": "divide",
         }
 
         self.r_variants = ["r_print", "r_hook", "r_cursive"]
@@ -799,6 +870,8 @@ class AuthenticHandwritingEngine:
                 px = arr[arr[:, :, 3] > 90][:, :3]
                 if len(px) > 0:
                     self.active_ink_rgb = tuple(int(v) for v in np.median(px, axis=0))
+        if self.heading_pen_rgb is None:
+            self.active_heading_rgb = self.active_ink_rgb
 
         total_u = sum(len(v) for v in self.upper_glyphs.values())
         total_l = sum(len(v) for v in self.lower_glyphs.values())
@@ -867,6 +940,9 @@ class AuthenticHandwritingEngine:
             if cand:
                 img = self._pick_variant(cand, key, is_repeated=is_repeated)
                 return img, self.descenders.get(ch, 0.0), self.high_puncts.get(ch, 0.0)
+            fb = self._draw_fallback_symbol_glyph(ch)
+            if fb is not None:
+                return fb, self.descenders.get(ch, 0.0), self.high_puncts.get(ch, 0.0)
 
         if ch.isupper() and ch in self.upper_glyphs:
             img = self._pick_variant(self.upper_glyphs[ch], ch, is_repeated=is_repeated)
@@ -890,18 +966,171 @@ class AuthenticHandwritingEngine:
 
         return None, 0.0, 0.0
 
+    def _draw_fallback_symbol_glyph(self, ch: str) -> Optional[Image.Image]:
+        """Generates a crisp ballpoint pen vector glyph for extra math & code symbols missing from boxes."""
+        supported = {"<", ">", "[", "]", "{", "}", "*", "^", "_", "~", "×", "÷", "\\", "|", "&", "#", "@"}
+        if ch not in supported:
+            return None
+        cached = self._fallback_cache.get(ch)
+        if cached is not None:
+            return cached
+
+        w, h = 58, 86
+        canvas = np.zeros((h, w, 4), dtype=np.uint8)
+        col = (*self.active_ink_rgb, 212)
+        th = 4
+
+        def ln(p1, p2, t=th):
+            cv2.line(canvas, p1, p2, col, t, cv2.LINE_AA)
+
+        if ch == "<":
+            ln((44, 24), (14, 44)); ln((14, 44), (44, 64))
+        elif ch == ">":
+            ln((14, 24), (44, 44)); ln((44, 44), (14, 64))
+        elif ch == "[":
+            ln((38, 12), (20, 12)); ln((20, 12), (20, 76)); ln((20, 76), (38, 76))
+        elif ch == "]":
+            ln((20, 12), (38, 12)); ln((38, 12), (38, 76)); ln((38, 76), (20, 76))
+        elif ch == "{":
+            ln((38, 12), (26, 16)); ln((26, 16), (26, 38)); ln((26, 38), (15, 44))
+            ln((15, 44), (26, 50)); ln((26, 50), (26, 72)); ln((26, 72), (38, 76))
+        elif ch == "}":
+            ln((20, 12), (32, 16)); ln((32, 16), (32, 38)); ln((32, 38), (43, 44))
+            ln((43, 44), (32, 50)); ln((32, 50), (32, 72)); ln((32, 72), (20, 76))
+        elif ch == "*":
+            ln((29, 18), (29, 46)); ln((16, 25), (42, 39)); ln((42, 25), (16, 39))
+        elif ch == "^":
+            ln((14, 38), (29, 14)); ln((29, 14), (44, 38))
+        elif ch == "_":
+            ln((8, 78), (50, 78))
+        elif ch == "~":
+            pts = np.array([(10, 44), (20, 34), (34, 52), (48, 40)], dtype=np.int32)
+            cv2.polylines(canvas, [pts], False, col, th, cv2.LINE_AA)
+        elif ch == "×":
+            ln((14, 30), (44, 60)); ln((44, 30), (14, 60))
+        elif ch == "÷":
+            ln((12, 44), (46, 44))
+            cv2.circle(canvas, (29, 27), 4, col, -1, cv2.LINE_AA)
+            cv2.circle(canvas, (29, 61), 4, col, -1, cv2.LINE_AA)
+        elif ch == "\\":
+            ln((16, 14), (42, 74))
+        elif ch == "|":
+            ln((29, 10), (29, 78))
+        elif ch == "#":
+            ln((21, 14), (17, 72)); ln((39, 14), (35, 72))
+            ln((10, 34), (48, 34)); ln((8, 54), (46, 54))
+        elif ch == "&":
+            pts = np.array([(44, 72), (16, 40), (24, 18), (38, 20), (36, 36), (16, 62), (28, 74), (46, 56)], dtype=np.int32)
+            cv2.polylines(canvas, [pts], False, col, th, cv2.LINE_AA)
+        elif ch == "@":
+            cv2.ellipse(canvas, (30, 46), (10, 12), 0, 0, 360, col, th - 1, cv2.LINE_AA)
+            cv2.ellipse(canvas, (30, 46), (20, 22), 0, 20, 330, col, th - 1, cv2.LINE_AA)
+
+        ys, xs = np.where(canvas[:, :, 3] > 20)
+        if len(xs) == 0:
+            return None
+        x1, x2 = max(0, int(xs.min()) - 2), min(w, int(xs.max()) + 3)
+        y1, y2 = max(0, int(ys.min()) - 2), min(h, int(ys.max()) + 3)
+        img = Image.fromarray(canvas[y1:y2, x1:x2], mode="RGBA")
+        self._fallback_cache[ch] = img
+        return img
+
+    @staticmethod
+    def _tokenize_math_segments(word: str, literal_symbols: bool = False) -> Optional[list]:
+        """Splits a math token with ^ / _ into [('base'|'sup'|'sub', text), ...] without breaking snake_case."""
+        if literal_symbols or ("^" not in word and "_" not in word):
+            return None
+        pat = re.compile(
+            r"(\^\{[^}]+\}|\^[+-]?[0-9]+|\^[A-Za-z](?![A-Za-z0-9_])"
+            r"|_\{[^}]+\}|_[0-9]+|_[A-Za-z](?![A-Za-z0-9_]))"
+        )
+        segs = []
+        pos = 0
+        for m in pat.finditer(word):
+            if m.start() == 0 and not segs:
+                return None
+            if m.start() > pos:
+                segs.append(("base", word[pos:m.start()]))
+            tok = m.group(0)
+            kind = "sup" if tok.startswith("^") else "sub"
+            inner = tok[1:]
+            if inner.startswith("{") and inner.endswith("}"):
+                inner = inner[1:-1]
+            if inner:
+                segs.append((kind, inner))
+            pos = m.end()
+        if pos == 0:
+            return None
+        if pos < len(word):
+            segs.append(("base", word[pos:]))
+        return segs if any(k in ("sup", "sub") for k, _ in segs) else None
+
+    def _finalize_word_image(self, word_img: Image.Image, baseline_y: int, ink_rgb=None, bold: bool = False) -> tuple:
+        """Applies final ink color override, bold double-stroke pressure, and ballpoint micro-physics."""
+        target_ink = ink_rgb or self.active_ink_rgb
+        if target_ink != self.active_ink_rgb:
+            word_img = recolor_glyph_rgba(word_img, target_ink)
+        if bold:
+            word_img = apply_bold_double_stroke(word_img, ink_rgb=target_ink)
+        word_img = apply_ballpoint_micro_physics(word_img, ink_rgb=target_ink)
+        return word_img, baseline_y
+
     def render_word(self, word: str, target_cap_height: int = 110, line_slope: float = 0.0,
-                    jitter: bool = True, fatigue_slant: float = 0.0) -> tuple:
+                    jitter: bool = True, fatigue_slant: float = 0.0, ink_rgb=None, bold: bool = False,
+                    literal_symbols: bool = False) -> tuple:
         """
-        Renders a single handwritten word with authentic glyphs and natural handwriting flow.
-        Follows local notebook line slope so every character sits flush on the ruled line.
-        Includes ballpoint micro-physics and context-aware organic ligatures.
+        Renders a single handwritten word with authentic glyphs or Option B DiffusionPen weights,
+        supporting math super/subscripts, bold double-stroke pressure, and custom ink recoloring.
         Returns (PIL.Image RGBA, baseline_y_at_start).
         """
         if not word:
             return None
 
-        # Custom Whole-Word Variation Check (user-provided full words)
+        target_ink = ink_rgb or self.active_ink_rgb
+
+        # Math superscript / subscript segment composition (x^2, H_2O, 2^{k+1}, a_{i,j})
+        math_segs = self._tokenize_math_segments(word, literal_symbols=literal_symbols)
+        if math_segs:
+            rendered_segs = []
+            for seg_kind, seg_txt in math_segs:
+                sub_cap = target_cap_height if seg_kind == "base" else max(14, int(round(target_cap_height * 0.62)))
+                seg_res = self.render_word(
+                    seg_txt,
+                    target_cap_height=sub_cap,
+                    line_slope=line_slope,
+                    jitter=jitter,
+                    fatigue_slant=fatigue_slant,
+                    ink_rgb=None,
+                    bold=False,
+                    literal_symbols=True,
+                )
+                if seg_res is None:
+                    continue
+                s_img, s_base = seg_res
+                y_off = 0
+                if seg_kind == "sup":
+                    y_off = -int(round(target_cap_height * 0.48))
+                elif seg_kind == "sub":
+                    y_off = int(round(target_cap_height * 0.25))
+                rendered_segs.append((s_img, s_base, y_off))
+
+            if rendered_segs:
+                cur_x = 0
+                placed = []
+                gap = max(1, int(round(target_cap_height * 0.03)))
+                for s_img, s_base, y_off in rendered_segs:
+                    slope_y = int(round(line_slope * cur_x))
+                    top_y = y_off + slope_y - s_base
+                    placed.append((s_img, cur_x, top_y))
+                    cur_x += s_img.width + gap
+                min_y = min(py for _, _, py in placed)
+                max_y = max(py + im.height for im, _, py in placed)
+                comb = Image.new("RGBA", (max(4, cur_x), max(4, max_y - min_y + 4)), (0, 0, 0, 0))
+                for im, px, py in placed:
+                    comb.paste(im, (px, py - min_y), im)
+                return self._finalize_word_image(comb, -min_y, ink_rgb=target_ink, bold=bold)
+
+        # Custom Whole-Word Variation Check & Optional DiffusionPen AI Word Synthesis
         m_word = re.match(r'^([^\s.,!?;:\'\")\]\}]+)([.,!?;:\'\")\]\}]*)$', word)
         word_core = m_word.group(1) if m_word else word
         word_tail = m_word.group(2) if m_word else ""
@@ -918,7 +1147,7 @@ class AuthenticHandwritingEngine:
                 w_scaled = w_scaled.rotate(rot, resample=Image.BICUBIC, expand=True)
             base_y = int(round(w_scaled.height * entry.get("baseline_ratio", 0.78)))
             if word_tail:
-                tail_res = self.render_word(word_tail, target_cap_height=target_cap_height, line_slope=line_slope, jitter=jitter, fatigue_slant=fatigue_slant)
+                tail_res = self.render_word(word_tail, target_cap_height=target_cap_height, line_slope=line_slope, jitter=jitter, fatigue_slant=fatigue_slant, literal_symbols=literal_symbols)
                 if tail_res:
                     t_img, t_base = tail_res
                     gap = max(1, int(3 * (target_cap_height / 80.0)))
@@ -929,8 +1158,34 @@ class AuthenticHandwritingEngine:
                     comb.paste(t_img, (w_scaled.width + gap, (base_y - t_base) - min_y), t_img)
                     w_scaled = comb
                     base_y = base_y - min_y
-            w_scaled = apply_ballpoint_micro_physics(w_scaled, ink_rgb=self.active_ink_rgb)
-            return w_scaled, base_y
+            return self._finalize_word_image(w_scaled, base_y, ink_rgb=target_ink, bold=bold)
+
+        if (
+            self.diffusion_synth is not None
+            and not literal_symbols
+            and 2 <= len(word_core) <= 18
+            and all(c.isalnum() or c == "-" for c in word_core)
+        ):
+            dp_res = self.diffusion_synth.synthesize_word(
+                word_core,
+                ink_rgb=target_ink,
+                target_cap_height=target_cap_height,
+            )
+            if dp_res is not None:
+                w_scaled, base_y = dp_res
+                if word_tail:
+                    tail_res = self.render_word(word_tail, target_cap_height=target_cap_height, line_slope=line_slope, jitter=jitter, fatigue_slant=fatigue_slant, ink_rgb=target_ink, literal_symbols=literal_symbols)
+                    if tail_res:
+                        t_img, t_base = tail_res
+                        gap = max(1, int(3 * (target_cap_height / 80.0)))
+                        min_y = min(0, base_y - t_base)
+                        max_y = max(w_scaled.height, base_y - t_base + t_img.height)
+                        comb = Image.new("RGBA", (w_scaled.width + gap + t_img.width, max_y - min_y), (0, 0, 0, 0))
+                        comb.paste(w_scaled, (0, -min_y), w_scaled)
+                        comb.paste(t_img, (w_scaled.width + gap, (base_y - t_base) - min_y), t_img)
+                        w_scaled = comb
+                        base_y = base_y - min_y
+                return self._finalize_word_image(w_scaled, base_y, ink_rgb=target_ink, bold=bold)
 
         # Base glyph cap height in scanned dataset is ~80px
         scale_factor = target_cap_height / 80.0
@@ -1094,12 +1349,9 @@ class AuthenticHandwritingEngine:
         for g_img, cx, cy, _ in placements:
             word_img.paste(g_img, (cx, cy + y_pad), g_img)
 
-        # Apply ballpoint ink micro-physics (micro-texture and turnaround pooling)
-        word_img = apply_ballpoint_micro_physics(word_img, ink_rgb=self.active_ink_rgb)
-
         # Baseline position at the word's initial X coordinate (char_x = 0)
         baseline_y = base_ref_y + y_pad
-        return word_img, baseline_y
+        return self._finalize_word_image(word_img, baseline_y, ink_rgb=target_ink, bold=bold)
 
 
 class TemplateProfile:
@@ -1262,6 +1514,151 @@ def discover_templates(templates_dir: Path) -> tuple:
     return left_pages, right_pages
 
 
+def _split_words_with_bold(line: str, force_bold: bool = False) -> list:
+    """
+    Splits a line into [(clean_word, is_bold), ...] while cleanly resolving multi-word **bold** spans.
+    """
+    out = []
+    in_bold = False
+    for raw_tok in line.split(" "):
+        if not raw_tok:
+            continue
+        if "**" not in raw_tok:
+            clean = raw_tok.strip()
+            if clean:
+                out.append((clean, bool(force_bold or in_bold)))
+            continue
+
+        parts = raw_tok.split("**")
+        state = in_bold
+        rebuilt = []
+        tok_bold = False
+        for k, seg in enumerate(parts):
+            if seg:
+                rebuilt.append(seg)
+                if state:
+                    tok_bold = True
+            if k < len(parts) - 1:
+                state = not state
+        in_bold = state
+        clean = "".join(rebuilt).strip()
+        if clean:
+            out.append((clean, bool(force_bold or tok_bold)))
+    return out
+
+
+_PREVIEW_TEMPLATE_CACHE: dict = {}
+
+
+def render_live_preview_strip(
+    workspace_dir: Path,
+    templates_dir: Path,
+    sample_heading: str = "Algorithm Overview",
+    sample_body: str = "Time complexity O(n^2) with H_2O & **bold ink** flow.",
+    pen_color: str = "original",
+    heading_pen_color: str = "",
+    cap_scale: float = 1.0,
+    word_spacing_scale: float = 1.0,
+    ink_opacity: float = 1.0,
+    slant_offset: float = 0.0,
+    scanner_mode: bool = False,
+    r_style: str = "mix",
+    engine_mode: str = "glyph",
+) -> Optional[Image.Image]:
+    """
+    Fast (<150ms) single-strip 2-line preview rendered directly onto the user's real blank template crop.
+    Used by Step 3 Render Studio sliders and color pickers for instant feedback.
+    """
+    ws = Path(workspace_dir).resolve()
+    t_dir = Path(templates_dir).resolve()
+    try:
+        lefts, rights = discover_templates(t_dir)
+        t_path = (rights or lefts)[0]
+    except Exception:
+        return None
+
+    cache_key = str(t_path)
+    if cache_key not in _PREVIEW_TEMPLATE_CACHE:
+        side = "right" if t_path in (rights or []) else "left"
+        prof = analyze_template_profile(t_path, page_side=side)
+        base_arr = np.array(Image.open(t_path).convert("RGB"))
+        _PREVIEW_TEMPLATE_CACHE[cache_key] = (base_arr, prof)
+
+    base_arr, prof = _PREVIEW_TEMPLATE_CACHE[cache_key]
+    if len(prof.ruled_lines) < 4:
+        return None
+
+    line_idx = min(3, max(1, len(prof.ruled_lines) // 4))
+    y_top = max(0, prof.get_line_y(line_idx, prof.left_margin) - int(prof.line_spacing * 1.15))
+    y_bot = min(base_arr.shape[0], prof.get_line_y(min(prof.num_lines - 1, line_idx + 1), prof.left_margin) + int(prof.line_spacing * 0.75))
+    x_l = max(0, prof.left_margin - 40)
+    x_r = min(base_arr.shape[1], prof.right_margin + 40)
+    strip = base_arr[y_top:y_bot, x_l:x_r].copy()
+
+    if scanner_mode:
+        strip = apply_scanner_clean_mode(strip)
+
+    diff_synth = None
+    if engine_mode == "diffusion":
+        try:
+            from diffusionpen_infer import DiffusionPenWordSynthesizer
+            ok, _ = DiffusionPenWordSynthesizer.probe(ws)
+            if ok:
+                diff_synth = DiffusionPenWordSynthesizer(ws)
+        except Exception:
+            diff_synth = None
+
+    engine = AuthenticHandwritingEngine(
+        glyph_base_dir=ws / "data" / "user_glyphs",
+        r_mode=r_style,
+        pen_color=pen_color,
+        heading_pen_color=heading_pen_color,
+        diffusion_synth=diff_synth,
+    )
+    if (len(engine.upper_glyphs) + len(engine.lower_glyphs) + len(engine.digit_glyphs)) == 0:
+        return Image.fromarray(strip)
+
+    cap_h = max(18, int(round(prof.target_cap_h * max(0.65, min(1.45, cap_scale)))))
+    rows = [
+        (0, sample_heading, engine.active_heading_rgb, True),
+        (1, sample_body, engine.active_ink_rgb, False),
+    ]
+    for r_off, text_line, ink_rgb, is_hdr in rows:
+        cur_li = min(prof.num_lines - 1, line_idx + r_off)
+        cx = 40
+        hx1 = None
+        hx2 = 0
+        for w_tok, is_b in _split_words_with_bold(text_line, force_bold=is_hdr):
+            abs_x = x_l + cx
+            if abs_x > x_r - 120:
+                break
+            slope = prof.get_line_slope(cur_li, abs_x)
+            res = engine.render_word(
+                w_tok,
+                target_cap_height=cap_h,
+                line_slope=slope,
+                jitter=False,
+                fatigue_slant=float(slant_offset),
+                ink_rgb=ink_rgb,
+                bold=is_b,
+            )
+            if res is None:
+                continue
+            w_im, w_base = res
+            ly = prof.get_line_y(cur_li, abs_x) - y_top
+            blend_ink_onto_page(strip, w_im, cx, int(ly - w_base), ink_opacity=ink_opacity)
+            if hx1 is None:
+                hx1 = cx
+            hx2 = cx + w_im.width
+            char_w = max(9, w_im.width // max(1, len(w_tok)))
+            cx += w_im.width + int(char_w * 1.25 * max(0.65, min(1.55, word_spacing_scale)))
+        if is_hdr and hx1 is not None and hx2 > hx1 + 10:
+            uy = prof.get_line_y(line_idx, x_l + hx1) - y_top + int(prof.line_spacing * 0.16)
+            draw_handwritten_underline(strip, hx1, hx2, uy, slope=prof.get_line_slope(line_idx, x_l + hx1), ink_rgb=ink_rgb)
+
+    return Image.fromarray(strip)
+
+
 def parse_args():
     parser = argparse.ArgumentParser(
         description="Authentic Personal Handwriting Page Renderer (Dual-Page Notebook)"
@@ -1293,7 +1690,25 @@ def parse_args():
     parser.add_argument("--clean_printed_date", action="store_true",
                         help="Cleanly remove factory-printed 'Date ____' text from blank notebook headers")
     parser.add_argument("--pen_color", type=str, default="original",
-                        help="Ink color preset (original, blue, navy, gel_blue, black, red, green, purple) or #RRGGBB hex")
+                        help="Body ink color preset (original, blue, navy, gel_blue, black, red, green, purple) or #RRGGBB hex")
+    parser.add_argument("--heading_pen_color", type=str, default="",
+                        help="Optional separate heading ink color preset or #RRGGBB (blank = match body --pen_color)")
+    parser.add_argument("--engine", type=str, default="glyph", choices=["glyph", "diffusion", "auto"],
+                        help="Word synthesis engine: glyph (Option A fast), diffusion (Option B DiffusionPen), or auto")
+    parser.add_argument("--cap_scale", type=float, default=1.0,
+                        help="Multiplier for letter cap height (default: 1.0, range ~0.75-1.35)")
+    parser.add_argument("--word_spacing_scale", type=float, default=1.0,
+                        help="Multiplier for horizontal gap between words (default: 1.0)")
+    parser.add_argument("--ink_opacity", type=float, default=1.0,
+                        help="Ink darkness/opacity multiplier (default: 1.0, range ~0.65-1.30)")
+    parser.add_argument("--slant_offset", type=float, default=0.0,
+                        help="Additional handwriting tilt offset in degrees (default: 0.0)")
+    parser.add_argument("--scanner_mode", action="store_true",
+                        help="Flat white scanned-PDF mode: normalizes shadows cleanly and disables vignette")
+    parser.add_argument("--preview_line", type=str, default="",
+                        help="Render a fast 1-strip preview image and save to --preview_out")
+    parser.add_argument("--preview_out", type=str, default="",
+                        help="Output image path for --preview_line mode")
     parser.add_argument("--page_sequence", type=str, default="auto_rl",
                         help="Template pagination order: auto_rl (Right->Left loop), auto_lr (Left->Right loop), or comma-separated filenames")
     return parser.parse_args()
@@ -1301,6 +1716,30 @@ def parse_args():
 
 def main():
     args = parse_args()
+
+    if args.preview_line:
+        prev_img = render_live_preview_strip(
+            workspace_dir=SCRIPT_DIR,
+            templates_dir=(SCRIPT_DIR / args.templates_dir).resolve(),
+            sample_body=args.preview_line,
+            pen_color=args.pen_color,
+            heading_pen_color=args.heading_pen_color,
+            cap_scale=args.cap_scale,
+            word_spacing_scale=args.word_spacing_scale,
+            ink_opacity=args.ink_opacity,
+            slant_offset=args.slant_offset,
+            scanner_mode=args.scanner_mode,
+            r_style=args.r_style,
+            engine_mode=args.engine,
+        )
+        out_p = Path(args.preview_out or (OUTPUT_DIR / "live_preview_strip.png"))
+        if not out_p.is_absolute():
+            out_p = (SCRIPT_DIR / out_p).resolve()
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        if prev_img is not None:
+            prev_img.save(str(out_p))
+            print(f"[Preview] Saved live strip preview: {out_p}")
+        return
 
     # 1. Locate and validate input document
     input_path = find_input_document(args.input_file)
@@ -1354,12 +1793,15 @@ def main():
     print(f"Right Templates  : {[p.name for p in right_templates]}")
     print(f"Cover Page (P1)  : {cover_display}")
     print(f"Lowercase 'r'    : {args.r_style.upper()} (Auto-varies when variants exist)")
-    print(f"Pen Ink Color    : {args.pen_color}")
+    print(f"Synth Engine     : {args.engine.upper()}")
+    print(f"Pen Ink Color    : {args.pen_color}" + (f" | Headings: {args.heading_pen_color}" if args.heading_pen_color else " (Single Ink)"))
+    print(f"Fine Tuning      : Size={args.cap_scale:.2f}x | Spacing={args.word_spacing_scale:.2f}x | Opacity={args.ink_opacity:.2f} | Slant={args.slant_offset:+.1f}°")
+    print(f"Paper Finish     : {'Scanner Clean White Mode' if args.scanner_mode else ('Natural Paper (No Optics)' if args.no_optics else 'Mobile Photo Optics')}")
     print(f"Page Sequence    : {seq_arg}")
     print(f"Date Header      : {date_display}")
     corner_numbers_enabled = args.page_numbers and not args.no_page_numbers
     print(f"Corner Numbers   : {'Enabled (Page 1, Page 2, ...)' if corner_numbers_enabled else 'Disabled (Omitted)'}")
-    print(f"Mobile Optics    : {'Disabled' if args.no_optics else 'Enabled (Lens Vignette + Spiral Ambient Shadow)'}")
+    print(f"Mobile Optics    : {'Disabled (Scanner mode)' if args.scanner_mode else ('Disabled' if args.no_optics else 'Enabled (Lens Vignette + Spiral Ambient Shadow)')}")
     print(f"Hand Fatigue     : {'Disabled' if args.no_fatigue else 'Enabled (Progressive Slant & Space Relaxation)'}")
     print(f"Human Correction : {'Disabled' if args.no_correction else 'Enabled (Authentic Ballpoint Strike-Through)'}")
     print(f"Printed Date     : {'Cleaned / Removed' if args.clean_printed_date else 'Preserved on Paper'}")
@@ -1406,8 +1848,27 @@ def main():
             start_line_p1 = max(4, detected) if detected > 0 else 4
         print(f"[Cover Page] Pre-written header detected. Writing starts on Line {start_line_p1 + 1} (line index {start_line_p1}).")
 
-    # 4. Initialize Handwriting Engine
-    engine = AuthenticHandwritingEngine(glyph_base_dir=GLYPH_DIR, r_mode=args.r_style, pen_color=args.pen_color)
+    # 4. Initialize Handwriting Engine (Option A Glyphs + Optional Option B DiffusionPen)
+    diff_synth = None
+    if args.engine in ("diffusion", "auto"):
+        try:
+            from diffusionpen_infer import DiffusionPenWordSynthesizer
+            ok_dp, dp_msg = DiffusionPenWordSynthesizer.probe(SCRIPT_DIR)
+            if ok_dp:
+                diff_synth = DiffusionPenWordSynthesizer(SCRIPT_DIR)
+                print(f"[Option B] DiffusionPen neural engine active: {dp_msg}")
+            else:
+                print(f"[Notice] DiffusionPen weights not ready ({dp_msg}); falling back to Option A glyphs.")
+        except Exception as exc:
+            print(f"[Notice] Could not initialize DiffusionPen ({exc}); falling back to Option A glyphs.")
+
+    engine = AuthenticHandwritingEngine(
+        glyph_base_dir=GLYPH_DIR,
+        r_mode=args.r_style,
+        pen_color=args.pen_color,
+        heading_pen_color=args.heading_pen_color,
+        diffusion_synth=diff_synth,
+    )
     if (len(engine.upper_glyphs) + len(engine.lower_glyphs) + len(engine.digit_glyphs)) == 0:
         print("\n[Error] No personal handwriting glyphs found in data/user_glyphs/!")
         print("Before rendering, set up your handwriting library:")
@@ -1483,7 +1944,9 @@ def main():
         return page_arr, prof, actual_side
 
     def finalize_page(page_arr: np.ndarray, page_side: str) -> Image.Image:
-        if not args.no_optics:
+        if args.scanner_mode:
+            page_arr = apply_scanner_clean_mode(page_arr)
+        elif not args.no_optics:
             page_arr = apply_photorealistic_optics(page_arr, page_side=page_side)
         return Image.fromarray(page_arr)
 
@@ -1545,14 +2008,73 @@ def main():
             prev_was_heading = False
             continue
 
+        # Handle fenced code blocks neatly indented with left margin pen guide bar
+        if item["type"] == "code":
+            code_lines = list(item.get("lines", []))
+            if item.get("lang"):
+                code_lines = [f"[{item['lang']}]"] + code_lines
+            code_cap_h = max(16, int(round(current_prof.target_cap_h * max(0.60, float(args.cap_scale)) * 0.86)))
+            char_step = max(10, int(round(code_cap_h * 0.56)))
+            bar_col = (*engine.active_heading_rgb, 185)
+            for raw_cl in code_lines:
+                if current_line_idx >= current_prof.num_lines:
+                    rendered_pages.append(finalize_page(current_page_arr, current_side))
+                    current_page_arr, current_prof, current_side = switch_page()
+                    current_line_idx = 0
+                lead_spaces = len(raw_cl) - len(raw_cl.lstrip(" "))
+                base_indent = int(current_prof.line_spacing * 0.50)
+                line_x0 = current_prof.left_margin + base_indent
+                ly0 = current_prof.get_line_y(current_line_idx, line_x0)
+                # Subtle handwritten code bracket bar
+                bx = max(12, line_x0 - int(code_cap_h * 0.35))
+                bar_h = max(12, int(current_prof.line_spacing * 0.85))
+                bar_canv = np.zeros((bar_h, 8, 4), dtype=np.uint8)
+                cv2.line(bar_canv, (4, 2), (4, bar_h - 3), bar_col, 2, cv2.LINE_AA)
+                blend_ink_onto_page(current_page_arr, Image.fromarray(bar_canv, mode="RGBA"), bx, int(ly0 - bar_h * 0.72), ink_opacity=args.ink_opacity)
+
+                cur_cx = line_x0 + lead_spaces * char_step
+                for c_tok in raw_cl.strip().split(" "):
+                    if not c_tok:
+                        continue
+                    slope_c = current_prof.get_line_slope(current_line_idx, int(cur_cx))
+                    cres = engine.render_word(
+                        c_tok,
+                        target_cap_height=code_cap_h,
+                        line_slope=slope_c,
+                        jitter=False,
+                        fatigue_slant=float(args.slant_offset),
+                        ink_rgb=engine.active_ink_rgb,
+                        bold=False,
+                        literal_symbols=True,
+                    )
+                    if cres is None:
+                        continue
+                    cim, cbase = cres
+                    if cur_cx + cim.width > current_prof.right_margin:
+                        current_line_idx += 1
+                        if current_line_idx >= current_prof.num_lines:
+                            rendered_pages.append(finalize_page(current_page_arr, current_side))
+                            current_page_arr, current_prof, current_side = switch_page()
+                            current_line_idx = 0
+                        cur_cx = line_x0 + int(code_cap_h * 0.8)
+                        slope_c = current_prof.get_line_slope(current_line_idx, int(cur_cx))
+                    ly_tok = current_prof.get_line_y(current_line_idx, int(cur_cx))
+                    blend_ink_onto_page(current_page_arr, cim, int(cur_cx), int(ly_tok - cbase), ink_opacity=args.ink_opacity)
+                    cur_cx += cim.width + int(char_step * 0.95)
+                current_line_idx += 1
+            if current_line_idx < current_prof.num_lines:
+                current_line_idx += 1
+            prev_was_heading = False
+            continue
+
         line = item["text"]
         line_idx = text_line_counter
         text_line_counter += 1
 
-        # Calculate natural page fatigue progression
+        # Calculate natural page fatigue progression + manual slant offset
         page_progress = min(1.0, len(rendered_pages) / float(max(1, total_est_pages - 1)))
-        page_slant = 0.0 if args.no_fatigue else (page_progress * 0.70)  # 0.0 to 0.70 deg forward drift
-        fatigue_spacing_factor = 1.0 if args.no_fatigue else (1.0 + page_progress * 0.045)
+        page_slant = float(args.slant_offset) + (0.0 if args.no_fatigue else (page_progress * 0.70))
+        fatigue_spacing_factor = (1.0 if args.no_fatigue else (1.0 + page_progress * 0.045)) * max(0.55, float(args.word_spacing_scale))
         fatigue_wander_scale = 1.0 if args.no_fatigue else (1.0 + page_progress * 0.30)
 
         # Check if line is a bullet item, numbered step, part label, or section title
@@ -1568,8 +2090,10 @@ def main():
         )
         is_named_section = stripped in ["Allowed Items", "Disallowed Items", "Tie-Breaker Policy", "Working:", "Examples:"]
         is_main_title = (line_idx == 0 and len(stripped) < 90 and not stripped.endswith("."))
-        is_section_title = is_major_heading or is_named_section
+        is_section_title = is_major_heading or is_named_section or bool(item.get("is_heading", False))
         is_numbered_step = is_numbered_line and not is_major_heading
+        line_is_heading = (is_section_title or is_main_title or is_part_label)
+        line_ink_rgb = engine.active_heading_rgb if line_is_heading else engine.active_ink_rgb
 
         # 1. Smart Multi-Line Orphan Heading Prevention (Keep with Following Lines):
         remaining_lines = current_prof.num_lines - current_line_idx
@@ -1612,15 +2136,15 @@ def main():
 
         title_line_spans = {}
 
-        words = line.split(" ")
-        for w_idx, word in enumerate(words):
-            if not word.strip():
+        word_tokens = _split_words_with_bold(line, force_bold=line_is_heading)
+        for w_idx, (clean_w, is_bold_tok) in enumerate(word_tokens):
+            if not clean_w:
                 continue
-            clean_w = word.strip()
 
-            # Target cap height with subtle word-level human rhythm jitter (±3%)
-            base_word_cap_h = int(current_prof.target_cap_h * 0.82) if (has_colon_label and is_after_colon) else current_prof.target_cap_h
-            word_cap_h = max(20, int(round(base_word_cap_h * random.uniform(0.968, 1.032))))
+            # Target cap height with user scale + hierarchy sizing + subtle rhythm jitter (±3%)
+            scaled_prof_cap = current_prof.target_cap_h * max(0.60, float(args.cap_scale))
+            base_word_cap_h = int(scaled_prof_cap * 0.82) if (has_colon_label and is_after_colon) else int(scaled_prof_cap)
+            word_cap_h = max(18, int(round(base_word_cap_h * random.uniform(0.968, 1.032))))
 
             # Calculate local line slope at current_x
             local_slope = current_prof.get_line_slope(current_line_idx, int(current_x))
@@ -1629,7 +2153,7 @@ def main():
             if (
                 not args.no_correction
                 and not correction_done
-                and not (is_section_title or is_main_title or is_part_label)
+                and not line_is_heading
                 and ((len(rendered_pages) >= 1 and total_words >= 150) or clean_w.lower() == "cheat,")
                 and clean_w.isalpha()
                 and 5 <= len(clean_w) <= 8
@@ -1640,22 +2164,29 @@ def main():
                     slip_w = clean_w[0] + clean_w[2] + clean_w[1] + clean_w[3:]
                 else:
                     slip_w = clean_w[:3]
-                slip_res = engine.render_word(slip_w, target_cap_height=word_cap_h, line_slope=local_slope, fatigue_slant=page_slant)
+                slip_res = engine.render_word(slip_w, target_cap_height=word_cap_h, line_slope=local_slope, fatigue_slant=page_slant, ink_rgb=line_ink_rgb)
                 if slip_res is not None:
                     s_img, s_base = slip_res
                     if current_x + (s_img.width * 2.2) < current_prof.right_margin:
                         line_y = current_prof.get_line_y(current_line_idx, int(current_x))
                         paste_y = int(line_y - s_base)
-                        blend_ink_onto_page(current_page_arr, s_img, int(current_x), paste_y)
+                        blend_ink_onto_page(current_page_arr, s_img, int(current_x), paste_y, ink_opacity=args.ink_opacity)
                         strike_y = int(line_y - s_base + s_img.height * 0.58)
-                        draw_handwritten_strikethrough(current_page_arr, int(current_x), int(current_x + s_img.width), strike_y, slope=local_slope, ink_rgb=engine.active_ink_rgb)
+                        draw_handwritten_strikethrough(current_page_arr, int(current_x), int(current_x + s_img.width), strike_y, slope=local_slope, ink_rgb=line_ink_rgb)
                         current_x += s_img.width + int(18 * (word_cap_h / 80.0))
                         correction_done = True
                         if clean_w.lower() == "cheat,":
                             continue
 
-            # Render handwritten word with authentic glyphs following local line slope
-            res = engine.render_word(clean_w, target_cap_height=word_cap_h, line_slope=local_slope, fatigue_slant=page_slant)
+            # Render handwritten word with authentic glyphs / DiffusionPen following local line slope
+            res = engine.render_word(
+                clean_w,
+                target_cap_height=word_cap_h,
+                line_slope=local_slope,
+                fatigue_slant=page_slant,
+                ink_rgb=line_ink_rgb,
+                bold=is_bold_tok,
+            )
             if res is None:
                 continue
             w_img, w_base = res
@@ -1679,7 +2210,7 @@ def main():
                             for t_lidx, (tx1, tx2) in title_line_spans.items():
                                 u_y = current_prof.get_line_y(t_lidx, tx1) + int(current_prof.line_spacing * 0.18)
                                 u_slope = current_prof.get_line_slope(t_lidx, tx1)
-                                draw_handwritten_underline(current_page_arr, tx1, tx2, u_y, slope=u_slope, ink_rgb=engine.active_ink_rgb)
+                                draw_handwritten_underline(current_page_arr, tx1, tx2, u_y, slope=u_slope, ink_rgb=line_ink_rgb)
                             title_line_spans.clear()
                         rendered_pages.append(finalize_page(current_page_arr, current_side))
                         current_page_arr, current_prof, current_side = switch_page()
@@ -1697,7 +2228,14 @@ def main():
 
                     # Re-calculate slope and render for wrapped line position
                     local_slope = current_prof.get_line_slope(current_line_idx, int(current_x))
-                    res = engine.render_word(clean_w, target_cap_height=word_cap_h, line_slope=local_slope, fatigue_slant=page_slant)
+                    res = engine.render_word(
+                        clean_w,
+                        target_cap_height=word_cap_h,
+                        line_slope=local_slope,
+                        fatigue_slant=page_slant,
+                        ink_rgb=line_ink_rgb,
+                        bold=is_bold_tok,
+                    )
                     if res is not None:
                         w_img, w_base = res
                         word_w = w_img.width
@@ -1707,8 +2245,8 @@ def main():
             v_jitter = random.uniform(-0.5, 0.5)
             paste_y = int(line_y - w_base + v_jitter)
 
-            # Physically blend translucent royal blue ink onto notebook paper
-            blend_ink_onto_page(current_page_arr, w_img, int(current_x), paste_y)
+            # Physically blend translucent ink onto notebook paper
+            blend_ink_onto_page(current_page_arr, w_img, int(current_x), paste_y, ink_opacity=args.ink_opacity)
 
             # Track X span per line for freehand underlines
             wx1 = int(current_x)
@@ -1735,7 +2273,7 @@ def main():
                 u_line_y = current_prof.get_line_y(t_lidx, tx1)
                 u_y = u_line_y + int(current_prof.line_spacing * 0.18)
                 u_slope = current_prof.get_line_slope(t_lidx, tx1)
-                draw_handwritten_underline(current_page_arr, tx1, tx2, u_y, slope=u_slope, ink_rgb=engine.active_ink_rgb)
+                draw_handwritten_underline(current_page_arr, tx1, tx2, u_y, slope=u_slope, ink_rgb=line_ink_rgb)
 
         # Move to next line for next paragraph/entry
         current_line_idx += 1

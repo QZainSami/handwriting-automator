@@ -24,6 +24,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
+APP_VERSION = "2.2.0"
+GITHUB_RELEASES_API = "https://api.github.com/repos/QZainSami/handwriting-automator/releases/latest"
+GITHUB_RELEASES_URL = "https://github.com/QZainSami/handwriting-automator/releases"
 REPO_ARCHIVE_URL = "https://github.com/QZainSami/handwriting-automator/archive/refs/heads/main.zip"
 UV_WIN64_ZIP_URL = "https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-pc-windows-msvc.zip"
 UV_LINUX_X64_TAR_URL = "https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-unknown-linux-gnu.tar.gz"
@@ -287,6 +290,14 @@ class AppBackend:
             "pytorch_variant": "cuda124",
             "last_r_style": "mix",
             "last_pen_color": "original",
+            "last_heading_pen_mode": "same",
+            "last_heading_pen_color": "black",
+            "last_engine": "glyph",
+            "last_cap_scale": 1.0,
+            "last_spacing_scale": 1.0,
+            "last_ink_opacity": 1.0,
+            "last_slant_offset": 0.0,
+            "last_scanner_mode": False,
             "last_date": "",
             "last_clean_printed_date": False,
             "last_page_numbers": False,
@@ -657,6 +668,47 @@ class AppBackend:
         tight.save(str(out_path), "PNG")
         return out_path
 
+    def save_base_glyph(self, sub: str, stem: str, qimg_or_path) -> Path:
+        """Overwrites a specific core calibration glyph file directly (Cell-by-Cell Glyph Inspector)."""
+        from PySide6.QtGui import QImage
+
+        out_dir = self.workspace / "data" / "user_glyphs" / sub
+        out_dir.mkdir(parents=True, exist_ok=True)
+        img = QImage(str(qimg_or_path)) if isinstance(qimg_or_path, (str, Path)) else qimg_or_path
+        tight = self.extract_ink_qimage(img)
+        out_path = out_dir / f"{stem}.png"
+        tight.save(str(out_path), "PNG")
+        return out_path
+
+    def delete_base_glyph(self, sub: str, stem: str):
+        p = self.workspace / "data" / "user_glyphs" / sub / f"{stem}.png"
+        if p.exists():
+            p.unlink(missing_ok=True)
+
+    def list_base_glyph_cells(self) -> List[Tuple[str, str, str, Path, bool]]:
+        """Returns all 79 calibration cells [(display_char, sub, stem, path, exists), ...]."""
+        ug = self.workspace / "data" / "user_glyphs"
+        cells = []
+        for ch in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
+            p = ug / "upper" / f"{ch}.png"
+            cells.append((ch, "upper", ch, p, p.exists()))
+        for ch in "abcdefghijklmnopqrstuvwxyz":
+            p = ug / "lower" / f"{ch}.png"
+            cells.append((ch, "lower", ch, p, p.exists()))
+        for d in "0123456789":
+            p = ug / "digits" / f"{d}.png"
+            cells.append((d, "digits", d, p, p.exists()))
+        for disp, stem in [
+            ("+", "plus"), ("-", "minus"), ("=", "equal"), ("/", "slash"),
+            ("(", "lparen"), (")", "rparen"), ("%", "percent"), ("$", "dollar"),
+            ("#", "hashtag"), (".", "dot"), (",", "comma"), ("!", "exclam"),
+            ("?", "question"), (":", "colon"), (";", "semicolon"),
+            ('"', "quote"), ("'", "squote"),
+        ]:
+            p = ug / "symbols" / f"{stem}.png"
+            cells.append((disp, "symbols", stem, p, p.exists()))
+        return cells
+
     def save_word_variation(self, word: str, qimg_or_path, baseline_ratio: float = 0.78) -> Path:
         import re
         from PySide6.QtGui import QImage
@@ -809,8 +861,27 @@ class AppBackend:
     # ==================================================================
 
     def ensure_repo_source(self, log: Callable[[str], None]) -> bool:
-        if (self.workspace / "3_render_on_template.py").exists() and (self.workspace / "setup_glyphs.py").exists():
+        core_ok = (self.workspace / "3_render_on_template.py").exists() and (self.workspace / "setup_glyphs.py").exists()
+        if core_ok:
             return True
+
+        # 1. Offline Zero-Download Bundle embedded inside PyInstaller binary
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            bundled = Path(meipass) / "bundled_repo"
+            if (bundled / "3_render_on_template.py").exists():
+                log("[Offline Setup] Extracting embedded pipeline scripts cleanly (no download needed)...")
+                copied = 0
+                for src in bundled.rglob("*"):
+                    if src.is_file():
+                        rel = src.relative_to(bundled)
+                        dest = self.workspace / rel
+                        if not dest.exists():
+                            dest.parent.mkdir(parents=True, exist_ok=True)
+                            shutil.copy2(src, dest)
+                            copied += 1
+                log(f"[Success] Provisioned {copied} core pipeline script(s) offline.")
+                return True
 
         log("[Bootstrap] Core scripts not found next to launcher. Downloading source files from GitHub...")
         zip_path = self.cache_dir / "repo_main.zip"
@@ -1092,3 +1163,77 @@ class AppBackend:
             except Exception:
                 pass
             return True
+
+    @staticmethod
+    def parse_semver(tag: str) -> Tuple[int, ...]:
+        cleaned = (tag or "").strip().lstrip("vV")
+        parts = []
+        for seg in cleaned.split("."):
+            digits = "".join(c for c in seg if c.isdigit())
+            parts.append(int(digits) if digits else 0)
+        return tuple(parts or [0])
+
+    def check_latest_release(self) -> Tuple[bool, str, str, str]:
+        """Check GitHub Releases API asynchronously for a newer version than APP_VERSION."""
+        try:
+            req = urllib.request.Request(
+                GITHUB_RELEASES_API,
+                headers={"User-Agent": f"HandwritingAutomator/{APP_VERSION}", "Accept": "application/vnd.github+json"},
+            )
+            with urllib.request.urlopen(req, timeout=7) as resp:
+                data = json.loads(resp.read().decode("utf-8", errors="replace"))
+            tag = str(data.get("tag_name") or "").strip()
+            html_url = str(data.get("html_url") or GITHUB_RELEASES_URL)
+            if not tag:
+                return False, APP_VERSION, GITHUB_RELEASES_URL, "Could not parse latest release tag."
+            has_newer = self.parse_semver(tag) > self.parse_semver(APP_VERSION)
+            if has_newer:
+                return True, tag, html_url, f"New release available: {tag} (current: v{APP_VERSION})."
+            return False, tag, html_url, f"You are up to date (v{APP_VERSION}; latest: {tag})."
+        except Exception as exc:
+            return False, f"v{APP_VERSION}", GITHUB_RELEASES_URL, f"Update check offline / unreachable: {exc}"
+
+    def install_linux_desktop_shortcut(self, home_dir: Optional[Path] = None) -> Tuple[bool, str]:
+        """Create a standard Freedesktop .desktop launcher & icon inside ~/.local/share/."""
+        base_home = Path(home_dir) if home_dir else Path.home()
+        apps_dir = base_home / ".local" / "share" / "applications"
+        icons_dir = base_home / ".local" / "share" / "icons" / "hicolor" / "256x256" / "apps"
+        apps_dir.mkdir(parents=True, exist_ok=True)
+        icons_dir.mkdir(parents=True, exist_ok=True)
+
+        icon_dest = icons_dir / "handwriting-automator.png"
+        base_res = Path(getattr(sys, "_MEIPASS", self.workspace))
+        for cand in (
+            base_res / "assets" / "app_icon.png",
+            self.workspace / "assets" / "app_icon.png",
+        ):
+            if cand.exists():
+                shutil.copy2(cand, icon_dest)
+                break
+
+        appimage = os.environ.get("APPIMAGE", "").strip()
+        if appimage:
+            exec_cmd = f'"{appimage}"'
+        elif getattr(sys, "frozen", False):
+            exec_cmd = f'"{sys.executable}"'
+        else:
+            exec_cmd = f'"{sys.executable}" "{self.workspace / "app.py"}"'
+
+        desktop_file = apps_dir / "handwriting-automator.desktop"
+        desktop_file.write_text(
+            "[Desktop Entry]\n"
+            "Type=Application\n"
+            "Version=1.0\n"
+            "Name=Handwriting Automator\n"
+            "Comment=Convert Typed Documents & Graphs into Authentic Handwriting\n"
+            f"Exec={exec_cmd}\n"
+            f"Icon={icon_dest if icon_dest.exists() else 'handwriting-automator'}\n"
+            "Categories=Utility;Office;Education;\n"
+            "Terminal=false\n",
+            encoding="utf-8",
+        )
+        try:
+            desktop_file.chmod(0o755)
+        except Exception:
+            pass
+        return True, str(desktop_file)

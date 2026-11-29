@@ -7,31 +7,36 @@ Step 3 View: Render Studio
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QFileDialog,
     QFormLayout,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QMessageBox,
     QPlainTextEdit,
+    QSlider,
     QVBoxLayout,
 )
 
 from gui.api_helper import DEFAULT_MODELS, format_text_for_notebook
 from gui.backend import AppBackend, EnvStatus
-from gui.theme import MONO_FONT
+from gui.theme import MONO_FONT, Palette
 from gui.widgets import (
     AnimatedButton,
     AnimatedToggle,
     CardFrame,
     ImagePreviewCard,
     PenColorPicker,
+    SegmentedPills,
     SmoothScrollPage,
+    enable_file_drop,
     open_path_in_os,
 )
 
@@ -160,15 +165,27 @@ class NoteComposerDialog(QDialog):
 
 
 class RenderStudioView(SmoothScrollPage):
-    """Main assignment document selector, customization controls, and multi-page output previewer."""
+    """Assignment rendering view with dual-pen ink swatches, fine-tuning sliders, live strip preview & batch queue."""
+
+    _sig_strip_ready = Signal(str)
 
     def __init__(self, backend: AppBackend, app_ctrl, parent=None):
         super().__init__(parent)
         self.backend = backend
         self.app = app_ctrl
+        cfg = self.backend.config
         self._rendered_pages: list[Path] = []
         self._page_idx = 0
         self._last_output_pdf: Path | None = None
+        self._heading_pen_mode = str(cfg.get("last_heading_pen_mode", "same"))
+        self._engine_mode = str(cfg.get("last_engine", "glyph"))
+        self._strip_busy = False
+        self._strip_pending = False
+        self._strip_timer = QTimer(self)
+        self._strip_timer.setSingleShot(True)
+        self._strip_timer.setInterval(260)
+        self._strip_timer.timeout.connect(self._compute_live_strip)
+        self._sig_strip_ready.connect(self._on_strip_ready)
         self._build_ui()
 
     def _build_ui(self):
@@ -181,7 +198,7 @@ class RenderStudioView(SmoothScrollPage):
         h_left.setSpacing(2)
         t = QLabel("Render Studio")
         t.setObjectName("PageTitle")
-        sub = QLabel("Pick your assignment, choose pen ink color and realism effects, and export notebook-ready handwritten PDFs.")
+        sub = QLabel("Drop or select your assignment, tune pen colors and spacing, preview live, and export handwritten PDFs.")
         sub.setObjectName("MutedText")
         sub.setWordWrap(True)
         h_left.addWidget(t)
@@ -204,7 +221,7 @@ class RenderStudioView(SmoothScrollPage):
 
         self.doc_card = CardFrame(
             "Input Document (.docx, .pdf, .txt, .md)",
-            "Select an assignment file from input_pdfs/ or browse anywhere on disk.",
+            "Select a file from input_pdfs/ or drag & drop documents directly onto this card.",
             badge_text="0 DOCS",
         )
 
@@ -224,15 +241,58 @@ class RenderStudioView(SmoothScrollPage):
         pick_row.addWidget(b_in_dir)
         self.doc_card.body_layout.addLayout(pick_row)
         left_w.addWidget(self.doc_card)
+        enable_file_drop(self.doc_card, (".docx", ".pdf", ".txt", ".md"), self._on_docs_dropped)
 
         # Options card
-        opt_card = CardFrame("Pen Ink, Page Order & Realism")
+        opt_card = CardFrame("Engine, Pen Ink & Style Tuning")
 
-        ink_lbl = QLabel("Pen Ink Color:")
-        ink_lbl.setObjectName("AccentHeading")
-        opt_card.body_layout.addWidget(ink_lbl)
+        # Conditional Engine Switcher (hidden cleanly unless Option B weights are ready)
+        self.engine_box = QFrame()
+        self.engine_box.setObjectName("SubPanel")
+        eb_l = QVBoxLayout(self.engine_box)
+        eb_l.setContentsMargins(10, 8, 10, 8)
+        eb_l.setSpacing(4)
+        eb_lbl = QLabel("Word Synthesis Engine:")
+        eb_lbl.setObjectName("AccentHeading")
+        eb_l.addWidget(eb_lbl)
+        self.engine_pills = SegmentedPills(
+            [("glyph", "Option A: Glyphs"), ("diffusion", "Option B: DiffusionPen AI")],
+            initial=self._engine_mode,
+        )
+        self.engine_pills.selectionChanged.connect(self._on_engine_mode_changed)
+        eb_l.addWidget(self.engine_pills)
+        opt_card.body_layout.addWidget(self.engine_box)
+
+        # Single Pen vs Dual Pen (Headings + Body)
+        ink_hdr = QHBoxLayout()
+        self.ink_mode_pills = SegmentedPills(
+            [("same", "Single Ink Color"), ("dual", "Heading + Body Dual Ink")],
+            initial=self._heading_pen_mode,
+        )
+        self.ink_mode_pills.selectionChanged.connect(self._on_heading_mode_changed)
+        ink_hdr.addWidget(self.ink_mode_pills)
+        opt_card.body_layout.addLayout(ink_hdr)
+
+        self.pen_lbl = QLabel("Pen Ink Color:")
+        self.pen_lbl.setObjectName("AccentHeading")
+        opt_card.body_layout.addWidget(self.pen_lbl)
         self.pen_picker = PenColorPicker(initial=cfg.get("last_pen_color", "original"))
+        self.pen_picker.colorChanged.connect(lambda _c: self._schedule_live_strip())
         opt_card.body_layout.addWidget(self.pen_picker)
+
+        self.heading_pen_box = QFrame()
+        self.heading_pen_box.setStyleSheet("background: transparent;")
+        hp_l = QVBoxLayout(self.heading_pen_box)
+        hp_l.setContentsMargins(0, 2, 0, 2)
+        hp_l.setSpacing(4)
+        hp_lbl = QLabel("Heading Pen Color (Subtitles, Titles & Underlines):")
+        hp_lbl.setObjectName("AccentHeading")
+        hp_l.addWidget(hp_lbl)
+        self.heading_pen_picker = PenColorPicker(initial=cfg.get("last_heading_pen_color", "black"))
+        self.heading_pen_picker.colorChanged.connect(lambda _c: self._schedule_live_strip())
+        hp_l.addWidget(self.heading_pen_picker)
+        opt_card.body_layout.addWidget(self.heading_pen_box)
+        self._sync_heading_pen_ui()
 
         form = QFormLayout()
         form.setSpacing(8)
@@ -245,6 +305,7 @@ class RenderStudioView(SmoothScrollPage):
         idx = self.r_style_cb.findData(cfg.get("last_r_style", "mix"))
         if idx >= 0:
             self.r_style_cb.setCurrentIndex(idx)
+        self.r_style_cb.currentIndexChanged.connect(lambda _i: self._schedule_live_strip())
 
         self.date_e = QLineEdit(cfg.get("last_date", ""))
         self.date_e.setPlaceholderText("Optional handwritten header date")
@@ -278,33 +339,102 @@ class RenderStudioView(SmoothScrollPage):
         form.addRow("Page Order:", seq_row)
         opt_card.body_layout.addLayout(form)
 
+        # Fine-Tuning 2x2 Sliders
+        tune_box = QFrame()
+        tune_box.setObjectName("SubPanel")
+        t_grid = QGridLayout(tune_box)
+        t_grid.setContentsMargins(10, 8, 10, 8)
+        t_grid.setHorizontalSpacing(14)
+        t_grid.setVerticalSpacing(6)
+
+        self.sl_size, lbl_sz = self._make_slider(75, 130, int(round(float(cfg.get("last_cap_scale", 1.0)) * 100)), lambda v: f"{v}%")
+        self.sl_space, lbl_sp = self._make_slider(70, 145, int(round(float(cfg.get("last_spacing_scale", 1.0)) * 100)), lambda v: f"{v}%")
+        self.sl_dark, lbl_dk = self._make_slider(70, 125, int(round(float(cfg.get("last_ink_opacity", 1.0)) * 100)), lambda v: f"{v}%")
+        self.sl_slant, lbl_sl = self._make_slider(-30, 30, int(round(float(cfg.get("last_slant_offset", 0.0)) * 10)), lambda v: f"{v / 10.0:+.1f}°")
+
+        for row_i, col_i, title_s, sl, val_l in [
+            (0, 0, "Size Scale", self.sl_size, lbl_sz),
+            (0, 1, "Word Spacing", self.sl_space, lbl_sp),
+            (1, 0, "Ink Darkness", self.sl_dark, lbl_dk),
+            (1, 1, "Tilt / Slant", self.sl_slant, lbl_sl),
+        ]:
+            cell = QVBoxLayout()
+            cell.setSpacing(2)
+            hl = QHBoxLayout()
+            nm = QLabel(title_s)
+            nm.setObjectName("MutedText")
+            nm.setStyleSheet("font-size: 8.3pt; background: transparent;")
+            hl.addWidget(nm)
+            hl.addStretch(1)
+            hl.addWidget(val_l)
+            cell.addLayout(hl)
+            cell.addWidget(sl)
+            t_grid.addLayout(cell, row_i, col_i)
+        opt_card.body_layout.addWidget(tune_box)
+
         sep = QFrame()
         sep.setObjectName("HairlineDivider")
         sep.setFixedHeight(1)
         opt_card.body_layout.addWidget(sep)
 
+        self.t_scanner = AnimatedToggle("Scanner Clean White-Paper Mode (Flat PDF)", bool(cfg.get("last_scanner_mode", False)))
+        self.t_scanner.toggled.connect(lambda _b: self._schedule_live_strip())
         self.t_clean_date = AnimatedToggle("Erase Printed 'Date ____' Label", bool(cfg.get("last_clean_printed_date", False)))
         self.t_page_nums = AnimatedToggle("Add Corner Page Numbers (Page 1, Page 2...)", bool(cfg.get("last_page_numbers", False)))
         self.t_optics = AnimatedToggle("Mobile Optics (Lens Vignette + Spiral Shadow)", bool(cfg.get("last_optics", True)))
         self.t_fatigue = AnimatedToggle("Progressive Hand Fatigue (Slant & Spacing Drift)", bool(cfg.get("last_fatigue", True)))
         self.t_correction = AnimatedToggle("Authentic Human Typo Slip & Strike-Through", bool(cfg.get("last_correction", True)))
 
-        for tog in (self.t_clean_date, self.t_page_nums, self.t_optics, self.t_fatigue, self.t_correction):
+        for tog in (self.t_scanner, self.t_clean_date, self.t_page_nums, self.t_optics, self.t_fatigue, self.t_correction):
             opt_card.body_layout.addWidget(tog)
 
         left_w.addWidget(opt_card)
 
-        self.render_cta = AnimatedButton("Generate Handwritten Assignment PDF", "primary")
+        cta_row = QHBoxLayout()
+        cta_row.setSpacing(8)
+        self.render_cta = AnimatedButton("Generate Handwritten PDF", "primary")
         self.render_cta.setMinimumHeight(42)
         self.render_cta.clicked.connect(self._start_render)
-        left_w.addWidget(self.render_cta)
+        b_batch = AnimatedButton("Batch Queue...", "secondary")
+        b_batch.setMinimumHeight(42)
+        b_batch.clicked.connect(self._batch_render)
+        cta_row.addWidget(self.render_cta, 1)
+        cta_row.addWidget(b_batch)
+        left_w.addLayout(cta_row)
         left_w.addStretch(1)
 
         split.addLayout(left_w, 5)
 
-        # Right column: Clean Page Bar + Preview Card
+        # Right column: Live 1-Line Strip + Clean Page Bar + Full Preview Card
         right_w = QVBoxLayout()
         right_w.setSpacing(10)
+
+        strip_card = QFrame()
+        strip_card.setObjectName("CardFrame")
+        st_l = QVBoxLayout(strip_card)
+        st_l.setContentsMargins(12, 10, 12, 10)
+        st_l.setSpacing(6)
+
+        st_top = QHBoxLayout()
+        st_top.setSpacing(8)
+        st_title = QLabel("Live 1-Line Style Strip")
+        st_title.setObjectName("AccentHeading")
+        self.strip_text_e = QLineEdit("Complexity O(n^2) with H_2O & **bold ink**.")
+        self.strip_text_e.textChanged.connect(lambda _t: self._schedule_live_strip())
+        b_ref_st = AnimatedButton("Preview", "ghost", compact=True)
+        b_ref_st.clicked.connect(self._compute_live_strip)
+        st_top.addWidget(st_title)
+        st_top.addWidget(self.strip_text_e, 1)
+        st_top.addWidget(b_ref_st)
+        st_l.addLayout(st_top)
+
+        self.strip_lbl = QLabel("Adjust sliders or pen color to preview live...")
+        self.strip_lbl.setFixedHeight(78)
+        self.strip_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.strip_lbl.setObjectName("MutedText")
+        self.strip_lbl.setStyleSheet(f"background-color: {Palette.INPUT_BG}; border: 1px solid {Palette.BORDER}; border-radius: 7px;")
+        st_l.addWidget(self.strip_lbl)
+        right_w.addWidget(strip_card)
 
         nav = QFrame()
         nav.setObjectName("CardFrame")
@@ -332,11 +462,107 @@ class RenderStudioView(SmoothScrollPage):
         nav_l.addWidget(b_open_out)
         right_w.addWidget(nav)
 
-        self.page_preview = ImagePreviewCard("Page Preview", min_height=510)
+        self.page_preview = ImagePreviewCard("Page Preview", min_height=430)
         right_w.addWidget(self.page_preview, 1)
 
         split.addLayout(right_w, 6)
         lay.addLayout(split, 1)
+
+    def _make_slider(self, mn: int, mx: int, val: int, fmt_fn):
+        sl = QSlider(Qt.Orientation.Horizontal)
+        sl.setRange(mn, mx)
+        sl.setValue(max(mn, min(mx, val)))
+        ro = QLabel(fmt_fn(sl.value()))
+        ro.setStyleSheet(f"font-family: '{MONO_FONT}', monospace; font-size: 8pt; background: transparent;")
+        sl.valueChanged.connect(lambda v: (ro.setText(fmt_fn(v)), self._schedule_live_strip()))
+        return sl, ro
+
+    def _on_heading_mode_changed(self, mode: str):
+        self._heading_pen_mode = mode
+        self._sync_heading_pen_ui()
+        self._schedule_live_strip()
+
+    def _sync_heading_pen_ui(self):
+        is_dual = (self._heading_pen_mode == "dual")
+        self.pen_lbl.setText("Body Pen Color:" if is_dual else "Pen Ink Color:")
+        self.heading_pen_box.setVisible(is_dual)
+
+    def _on_engine_mode_changed(self, mode: str):
+        self._engine_mode = mode
+        self._schedule_live_strip()
+
+    def _on_docs_dropped(self, paths: list[str]):
+        if not paths:
+            return
+        imported = self.backend.import_files_to(paths, "input_pdfs")
+        self.app.refresh_all_views()
+        if imported:
+            self._select_doc_in_combo(imported[0])
+            self.app.append_log(f"[Drag & Drop] Added {len(imported)} document(s) to input_pdfs/.")
+
+    def _schedule_live_strip(self):
+        if hasattr(self, "_strip_timer"):
+            self._strip_timer.start()
+
+    def _compute_live_strip(self):
+        if self._strip_busy:
+            self._strip_pending = True
+            return
+        env = self.backend.probe_environment()
+        if env.total_glyphs == 0 or env.templates_count == 0 or not env.option_a_ready:
+            return
+
+        self._strip_busy = True
+        self._strip_pending = False
+        sample_txt = self.strip_text_e.text().strip() or "Sample handwriting text"
+        pen_color = self.pen_picker.color()
+        heading_col = self.heading_pen_picker.color() if self._heading_pen_mode == "dual" else ""
+        cap_sc = round(self.sl_size.value() / 100.0, 2)
+        sp_sc = round(self.sl_space.value() / 100.0, 2)
+        ink_op = round(self.sl_dark.value() / 100.0, 2)
+        slant_off = round(self.sl_slant.value() / 10.0, 1)
+        scan_mode = self.t_scanner.isChecked()
+        r_style = str(self.r_style_cb.currentData() or "mix")
+        eng_mode = self._engine_mode if (env.option_b_ready and env.show_option_b) else "glyph"
+        out_png = self.backend.cache_dir / "live_preview_strip.png"
+
+        def worker():
+            out_s = ""
+            try:
+                args = [
+                    "--preview_line", sample_txt,
+                    "--preview_out", str(out_png),
+                    "--pen_color", pen_color,
+                    "--r_style", r_style,
+                    "--engine", eng_mode,
+                    "--cap_scale", f"{cap_sc:.2f}",
+                    "--word_spacing_scale", f"{sp_sc:.2f}",
+                    "--ink_opacity", f"{ink_op:.2f}",
+                    "--slant_offset", f"{slant_off:.1f}",
+                ]
+                if heading_col:
+                    args.extend(["--heading_pen_color", heading_col])
+                if scan_mode:
+                    args.append("--scanner_mode")
+                rc = self.backend.run_script("3_render_on_template.py", args, lambda _l: None)
+                if rc == 0 and out_png.exists():
+                    out_s = str(out_png)
+            finally:
+                self._sig_strip_ready.emit(out_s)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_strip_ready(self, png_path: str):
+        self._strip_busy = False
+        if png_path and Path(png_path).exists():
+            pm = QPixmap(png_path)
+            if not pm.isNull():
+                target_w = max(240, self.strip_lbl.width() - 12)
+                scaled = pm.scaled(target_w, 72, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+                self.strip_lbl.setPixmap(scaled)
+        if self._strip_pending:
+            self._strip_pending = False
+            self._compute_live_strip()
 
     def _on_doc_combo_changed(self, idx: int):
         data = self.doc_combo.itemData(idx)
@@ -399,17 +625,16 @@ class RenderStudioView(SmoothScrollPage):
             return "auto_lr"
         return "auto_rl"
 
-    def _start_render(self):
-        env = self.backend.probe_environment()
+    def _ensure_render_prereqs(self, env: EnvStatus) -> bool:
         if not env.option_a_ready:
             if QMessageBox.question(self, "Packages Needed", "Option A dependencies aren't installed yet.\nOpen Setup / Settings to download them?") == QMessageBox.StandardButton.Yes:
                 self.app.show_view("setup")
-            return
+            return False
 
         if env.total_glyphs == 0:
             if QMessageBox.question(self, "No Glyphs Extracted", "Your glyph bank (data/user_glyphs/) is empty.\nGo to Step 1 to set up your calibration sheet first?") == QMessageBox.StandardButton.Yes:
                 self.app.show_view("collect")
-            return
+            return False
 
         if env.templates_count == 0:
             if QMessageBox.question(self, "No Blank Templates", "data/blank_templates/ is empty.\nAuto-generate clean digital ruled paper (Left + Right) now?") == QMessageBox.StandardButton.Yes:
@@ -417,27 +642,33 @@ class RenderStudioView(SmoothScrollPage):
                 self.app.refresh_all_views()
             else:
                 self.app.show_view("templates")
-                return
+                return False
+        return True
 
-        doc_val = self._selected_doc_path()
-        out_name = self.output_name_e.text().strip() or "final_handwritten.pdf"
-        if not out_name.lower().endswith(".pdf"):
-            out_name += ".pdf"
-        out_rel = out_name if ("/" in out_name or "\\" in out_name) else f"output_pages/{out_name}"
-        out_path = Path(out_rel)
-        if not out_path.is_absolute():
-            out_path = (self.backend.workspace / out_rel).resolve()
-
+    def _collect_render_args(self, doc_val: str, out_path: Path, env: EnvStatus) -> list[str]:
         r_style_val = str(self.r_style_cb.currentData() or "mix")
         pen_color = self.pen_picker.color()
+        heading_col = self.heading_pen_picker.color() if self._heading_pen_mode == "dual" else ""
+        eng_mode = self._engine_mode if (env.option_b_ready and env.show_option_b) else "glyph"
+        cap_sc = round(self.sl_size.value() / 100.0, 2)
+        sp_sc = round(self.sl_space.value() / 100.0, 2)
+        ink_op = round(self.sl_dark.value() / 100.0, 2)
+        slant_off = round(self.sl_slant.value() / 10.0, 1)
         page_seq = self._build_page_sequence_arg()
 
         args = [
             "--output", str(out_path),
             "--r_style", r_style_val,
             "--pen_color", pen_color,
+            "--engine", eng_mode,
+            "--cap_scale", f"{cap_sc:.2f}",
+            "--word_spacing_scale", f"{sp_sc:.2f}",
+            "--ink_opacity", f"{ink_op:.2f}",
+            "--slant_offset", f"{slant_off:.1f}",
             "--page_sequence", page_seq,
         ]
+        if heading_col:
+            args.extend(["--heading_pen_color", heading_col])
         if doc_val:
             args.extend(["--pdf", doc_val])
 
@@ -453,6 +684,8 @@ class RenderStudioView(SmoothScrollPage):
         if sl_s:
             args.extend(["--start_line_p1", sl_s])
 
+        if self.t_scanner.isChecked():
+            args.append("--scanner_mode")
         if self.t_clean_date.isChecked():
             args.append("--clean_printed_date")
         if self.t_page_nums.isChecked():
@@ -467,6 +700,14 @@ class RenderStudioView(SmoothScrollPage):
         self.backend.config.update({
             "last_r_style": r_style_val,
             "last_pen_color": pen_color,
+            "last_heading_pen_mode": self._heading_pen_mode,
+            "last_heading_pen_color": self.heading_pen_picker.color(),
+            "last_engine": eng_mode,
+            "last_cap_scale": cap_sc,
+            "last_spacing_scale": sp_sc,
+            "last_ink_opacity": ink_op,
+            "last_slant_offset": slant_off,
+            "last_scanner_mode": self.t_scanner.isChecked(),
             "last_date": date_s,
             "last_clean_printed_date": self.t_clean_date.isChecked(),
             "last_page_numbers": self.t_page_nums.isChecked(),
@@ -475,6 +716,23 @@ class RenderStudioView(SmoothScrollPage):
             "last_correction": self.t_correction.isChecked(),
         })
         self.backend.save_config()
+        return args
+
+    def _start_render(self):
+        env = self.backend.probe_environment()
+        if not self._ensure_render_prereqs(env):
+            return
+
+        doc_val = self._selected_doc_path()
+        out_name = self.output_name_e.text().strip() or "final_handwritten.pdf"
+        if not out_name.lower().endswith(".pdf"):
+            out_name += ".pdf"
+        out_rel = out_name if ("/" in out_name or "\\" in out_name) else f"output_pages/{out_name}"
+        out_path = Path(out_rel)
+        if not out_path.is_absolute():
+            out_path = (self.backend.workspace / out_rel).resolve()
+
+        args = self._collect_render_args(doc_val, out_path, env)
 
         def done(rc):
             self.backend.refresh_disk_async(self.app.trigger_refresh_from_thread)
@@ -488,6 +746,41 @@ class RenderStudioView(SmoothScrollPage):
             lambda log: self.backend.run_script("3_render_on_template.py", args, log),
             done,
         )
+
+    def _batch_render(self):
+        env = self.backend.probe_environment()
+        if not self._ensure_render_prereqs(env):
+            return
+        paths, _ = QFileDialog.getOpenFileNames(
+            self,
+            "Select Multiple Assignments to Batch Convert",
+            str(self.backend.workspace / "input_pdfs"),
+            "Documents (*.docx *.pdf *.txt *.md);;All Files (*.*)",
+        )
+        if not paths:
+            return
+        imported = self.backend.import_files_to(paths, "input_pdfs")
+        targets = imported or [Path(p) for p in paths]
+        last_pdf = (self.backend.workspace / "output_pages" / f"{targets[-1].stem}_handwritten.pdf").resolve()
+
+        def job(log):
+            for idx, doc_p in enumerate(targets, 1):
+                out_p = (self.backend.workspace / "output_pages" / f"{doc_p.stem}_handwritten.pdf").resolve()
+                log(f"\n[Batch {idx}/{len(targets)}] Rendering {doc_p.name} -> {out_p.name}...")
+                args = self._collect_render_args(str(doc_p), out_p, env)
+                rc = self.backend.run_script("3_render_on_template.py", args, log)
+                if rc != 0:
+                    return rc
+            return 0
+
+        def done(rc):
+            self.backend.refresh_disk_async(self.app.trigger_refresh_from_thread)
+            self.app.refresh_all_views()
+            if rc == 0 and last_pdf.exists():
+                self._last_output_pdf = last_pdf
+                self._load_rendered_pages_for(last_pdf)
+
+        self.app.run_background_task(f"Batch Render ({len(targets)} Docs)", job, done)
 
     def _load_rendered_pages_for(self, pdf_path: Path):
         stem = pdf_path.stem
@@ -530,6 +823,7 @@ class RenderStudioView(SmoothScrollPage):
             QMessageBox.information(self, "No PDF Yet", "Generate handwritten pages first.")
 
     def refresh_status(self, env: EnvStatus):
+        self.engine_box.setVisible(bool(env.option_b_ready and env.show_option_b))
         mode = self.backend.config.get("template_sequence_mode", "auto_rl")
         order = self.backend.config.get("custom_template_order", [])
         if mode == "custom" and order:
@@ -573,3 +867,6 @@ class RenderStudioView(SmoothScrollPage):
                 self._rendered_pages = grouped
                 self._page_idx = 0
                 self._show_page()
+
+        if self.strip_lbl.pixmap() is None and env.total_glyphs > 0 and env.templates_count > 0:
+            self._schedule_live_strip()

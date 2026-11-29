@@ -17,12 +17,15 @@
 **Handwriting Automator** captures how *you* actually write—your letter shapes, custom word signatures, pen ink color, natural slant drift, and page margins—and composes complete assignments onto photos of your real spiral/lined notebook pages or generated digital paper.
 
 ### ✨ Highlights
-- **Cross-Platform Desktop App (Windows `.exe` + Universal Linux)**: Built with a modern minimalist PySide6 workspace featuring live **Dark Mode**, **Dracula**, and **Light Mode** themes, KPI dashboard cards, smooth retractable sidebar & terminal drawer, lightbox zoom preview, and automatic `.venv` setup. Linux builds target `glibc 2.35` with X11 + Wayland support so one package runs across **Fedora, Arch, Ubuntu, Debian, openSUSE, EndeavourOS, and Pop!_OS**.
-- **2-Page Calibration + Sentences & Paragraphs Sheet**:
-  - **Page 1**: 79 clean core boxes (`A–Z`, `a–z`, `0–9`, 17 punctuation symbols — zero filler clutter) with 4 corner alignment squares.
-  - **Page 2**: Structured training sentences and **2 full paragraphs** to copy onto paper for natural connected writing samples.
-- **Custom Letter & Whole-Word Variations Studio**: Don't stop at the alphabet—use the interactive **Sketch Pad** or upload ink crops to save multiple variations for **any single character** OR **any whole word** (e.g., `the`, `and`, `algorithm`).
-- **Pen Ink Color Picker**: Keep your scanned pen ink, switch presets (**Royal Blue, Deep Navy, Gel Blue, Jet Black, Red, Green, Violet**), or pick any custom hex color—applied across text, underlines, graphs, and tables.
+- **Cross-Platform Desktop App (Windows `.exe` + Universal Linux)**: Built with a modern PySide6 workspace featuring live **Dark Mode**, **Dracula**, and **Light Mode** themes, KPI dashboard cards, smooth retractable sidebar & terminal drawer, lightbox zoom preview, drag-and-drop file importing, zero-download offline Option A script bundling inside releases, in-app update checking, Linux `.desktop` integration, and automatic `.venv` setup. Linux builds target `glibc 2.35` with X11 + Wayland support across **Fedora, Arch, Ubuntu, Debian, openSUSE, EndeavourOS, and Pop!_OS**.
+- **2-Page Calibration, 79-Cell Inspector & Page 2 Word Extractor**:
+  - **Page 1**: 79 clean core boxes (`A–Z`, `a–z`, `0–9`, 17 symbols) extracted with local illumination/shadow normalization, plus an interactive **79-Cell Glyph Inspector** to inspect, redraw, or replace any single character directly.
+  - **Page 2**: Structured training sentences and **2 full paragraphs**, plus one-click **Page 2 Word Extraction** into whole-word handwriting variations.
+- **Custom Letter & Whole-Word Variations Studio**: Use the interactive **Sketch Pad** or upload ink crops to save multiple variations for **any single character** OR **any whole word** (e.g., `the`, `and`, `algorithm`).
+- **Single or Dual-Pen Ink Colors + Bold Double-Stroke Realism**: Use one unified pen color or enable separate **Heading vs. Body** pen colors (`Royal Blue, Deep Navy, Gel Blue, Jet Black, Red, Green, Violet`, or custom `#RRGGBB`), with double-stroke pressure on Markdown `**bold**`, `.docx` bold runs, and headings.
+- **Math Sub/Superscripts, Code Blocks & Extra Symbols**: Renders formulas like `x^2`, `2^{k+1}`, `H_2O`, fenced ```` ```...``` ```` code blocks with indented margin bars, and academic symbols (`< > <= >= != -> <- [ ] { } × ÷`).
+- **Live 1-Line Preview Strip, Fine-Tuning Sliders & Batch Queue**: Preview size, word spacing, ink darkness, slant tilt, dual pens, or **Scanner Clean White-Paper PDF Mode** instantly on your blank paper before batch-converting multiple docs.
+- **Both Option A (Personal Glyphs) & Option B (DiffusionPen AI) Wired End-to-End**: Choose Option A for fast razor-sharp CPU pages, or wire trained Option B DiffusionPen checkpoints seamlessly into Step 3 rendering once trained.
 - **Multiple Left / Right Templates & Page Ordering**: Upload multiple different Left and Right notebook photos without overwriting, then either loop **Right → Left → Right → Left** automatically, **Left → Right**, or arrange an exact custom template sequence.
 - **Graphs, Tables, Trees & Arrays**: Converts Word (`.docx`) tables, Markdown pipe tables, and inline tags (`[GRAPH: ...]`, `[TABLE]`, `[TREE: ...]`, `[ARRAY: ...]`) into pen-drawn diagrams composited naturally onto your paper.
 - **Optional AI API Helper (Gemini / OpenAI / Ollama)**: Plug in your own API key in **Settings** to tidy messy notes into structured notebook formatting or convert whiteboard/table photos straight into `[GRAPH]` / `[TABLE]` specs. Works **100% offline** when omitted.
@@ -173,7 +176,11 @@ python 3_render_on_template.py \
 | `--pdf` / `--input` / `--file` | Auto in `input_pdfs/` | Input `.docx`, `.pdf`, `.txt`, or `.md` file to handwrite. |
 | `--templates_dir` | `data/blank_templates` | Folder containing `left_*` and `right_*` notebook photos. |
 | `--output` | `output_pages/final_handwritten.pdf` | Destination path for compiled PDF and `page_*.png` pages. |
-| `--pen_color` | `original` | Ink preset (`original`, `blue`, `navy`, `gel_blue`, `black`, `red`, `green`, `purple`) or `#RRGGBB`. |
+| `--pen_color` | `original` | Body ink preset (`original`, `blue`, `navy`, `gel_blue`, `black`, `red`, `green`, `purple`) or `#RRGGBB`. |
+| `--heading_pen_color` | `""` *(unified)* | Optional separate heading ink color preset or `#RRGGBB` hex. |
+| `--engine` | `glyph` | Word synthesis engine: `glyph` (Option A), `diffusion` (Option B DiffusionPen), or `auto`. |
+| `--cap_scale` / `--word_spacing_scale` / `--ink_opacity` / `--slant_offset` | `1.0` / `0.0` | Fine-tune letter height, word gap, ink opacity, and slant angle (`deg`). |
+| `--scanner_mode` | `False` | Flat white scanned-PDF mode normalizing uneven shadows cleanly. |
 | `--page_sequence` | `auto_rl` | `auto_rl` (`Right→Left`), `auto_lr` (`Left→Right`), or comma-separated template filenames. |
 | `--r_style` | `mix` | Glyph variation selector (`mix`, `print`, `hook`, or `cursive`). |
 | `--cover_template` | Auto `*cover*` | Optional Page 1 photo with physically pre-written header lines. |
@@ -212,7 +219,8 @@ handwriting-automator/
 ├── build_exe.py                     # Windows .exe + universal Linux AppDir/tar.gz builder
 ├── launch_linux.sh & Launch_App.bat # One-click source launchers for Linux & Windows
 ├── setup_glyphs.py                  # 2-Page Calibration PDF (79 boxes + paragraphs) & extractor
-├── 3_render_on_template.py          # Dual-page handwriting compositor with ink colors & word variations
+├── 3_render_on_template.py          # Dual-page compositor with DiffusionPen hook, dual-pen, math, code & scanner mode
+├── diffusionpen_infer.py            # Option B DiffusionPen lazy word synthesizer & disk cache
 ├── dsa_diagram_renderer.py          # Hand-drawn graphs, tables, binary trees & array synthesizer
 ├── 1_prepare_dataset.py & 2_finetune_model.py & download_weights.py  # Option B DiffusionPen pipeline
 ├── requirements_option_a.txt & requirements.txt

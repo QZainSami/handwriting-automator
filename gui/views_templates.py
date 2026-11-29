@@ -23,6 +23,7 @@ from gui.widgets import (
     ImagePreviewCard,
     SegmentedPills,
     SmoothScrollPage,
+    enable_file_drop,
     open_path_in_os,
 )
 
@@ -157,6 +158,11 @@ class BlankTemplatesView(SmoothScrollPage):
         split.addWidget(self.preview, 5)
         lay.addLayout(split, 1)
 
+        enable_file_drop(
+            self.card,
+            (".jpg", ".jpeg", ".png", ".bmp", ".tiff", ".webp"),
+            self._on_templates_dropped,
+        )
         self._refresh_order_ui()
 
     def _classify(self, path: Path) -> str:
@@ -240,6 +246,25 @@ class BlankTemplatesView(SmoothScrollPage):
         self.app.refresh_all_views()
         if created:
             self.preview.load_image(created[0], f"[LEFT] {created[0].name}")
+
+    def _on_templates_dropped(self, paths: list[str]):
+        if not paths:
+            return
+        for raw_p in paths:
+            name_low = Path(raw_p).name.lower()
+            if "cover" in name_low or "p1" in name_low:
+                prefix = "cover_page_"
+            elif "left" in name_low:
+                prefix = "left_"
+            elif "right" in name_low:
+                prefix = "right_"
+            else:
+                lefts = sum(1 for p in self.backend.list_template_files() if "left" in p.name.lower())
+                rights = sum(1 for p in self.backend.list_template_files() if "right" in p.name.lower())
+                prefix = "right_" if rights <= lefts else "left_"
+            self.backend.import_files_to([raw_p], "data/blank_templates", prefix=prefix, unique=True)
+        self.app.append_log(f"[Drag & Drop] Added {len(paths)} template photo(s) to data/blank_templates/.")
+        self.app.refresh_all_views()
 
     def _on_select(self, row: int):
         if 0 <= row < len(self._tpl_paths):

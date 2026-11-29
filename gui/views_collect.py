@@ -8,8 +8,10 @@ Step 1 View: Handwriting Calibration & Custom Variations Studio
 from pathlib import Path
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QFont, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QComboBox,
+    QDialog,
     QFileDialog,
     QFrame,
     QGridLayout,
@@ -19,10 +21,14 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMessageBox,
+    QPushButton,
+    QScrollArea,
     QVBoxLayout,
+    QWidget,
 )
 
 from gui.backend import AppBackend, EnvStatus
+from gui.theme import Palette, UI_FONT
 from gui.widgets import (
     AnimatedButton,
     AnimatedToggle,
@@ -31,8 +37,210 @@ from gui.widgets import (
     ImagePreviewCard,
     SegmentedPills,
     SmoothScrollPage,
+    StatusBadge,
+    enable_file_drop,
     open_path_in_os,
 )
+
+
+class GlyphInspectorDialog(QDialog):
+    """Cell-by-cell interactive grid inspector for all 79 extracted glyphs with instant redraw/replace."""
+
+    def __init__(self, backend: AppBackend, on_changed=None, parent=None):
+        super().__init__(parent)
+        self.backend = backend
+        self.on_changed = on_changed
+        self._cells = self.backend.list_base_glyph_cells()
+        self._selected_idx = 0
+        self._tile_buttons: list[QPushButton] = []
+        self.setWindowTitle("Cell-by-Cell Calibration Glyph Inspector (79 Core Cells)")
+        self.resize(900, 580)
+        self._build_ui()
+        self._refresh_tiles()
+        self._select_cell(0)
+
+    def _build_ui(self):
+        root = QHBoxLayout(self)
+        root.setContentsMargins(16, 14, 16, 14)
+        root.setSpacing(14)
+
+        # Left 9-column scrollable grid of 79 core cells
+        left = QVBoxLayout()
+        left.setSpacing(8)
+        self.grid_summary = QLabel("Click any cell to inspect, redraw, upload, or remove it.")
+        self.grid_summary.setObjectName("MutedText")
+        left.addWidget(self.grid_summary)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        grid_host = QWidget()
+        grid = QGridLayout(grid_host)
+        grid.setSpacing(6)
+        grid.setContentsMargins(2, 2, 6, 2)
+
+        for idx, (disp, sub, stem, _p, _exists) in enumerate(self._cells):
+            btn = QPushButton(disp)
+            btn.setFixedSize(56, 62)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setToolTip(f"'{disp}' ({sub}/{stem}.png)")
+            btn.clicked.connect(lambda _c=False, i=idx: self._select_cell(i))
+            self._tile_buttons.append(btn)
+            grid.addWidget(btn, idx // 8, idx % 8)
+
+        scroll.setWidget(grid_host)
+        left.addWidget(scroll, 1)
+        root.addLayout(left, 6)
+
+        # Right interactive fix/redraw panel
+        right = QFrame()
+        right.setObjectName("CardFrame")
+        rl = QVBoxLayout(right)
+        rl.setContentsMargins(14, 14, 14, 14)
+        rl.setSpacing(10)
+
+        top_r = QHBoxLayout()
+        self.sel_title = QLabel("Glyph")
+        self.sel_title.setObjectName("CardTitle")
+        self.sel_badge = StatusBadge("Checking", "muted")
+        top_r.addWidget(self.sel_title, 1)
+        top_r.addWidget(self.sel_badge)
+        rl.addLayout(top_r)
+
+        self.preview_lbl = QLabel("Missing")
+        self.preview_lbl.setFixedHeight(110)
+        self.preview_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.preview_lbl.setStyleSheet(
+            "background-color: #F4F5F7; color: #334155; border: 1px solid #CBD5E1; border-radius: 8px;"
+        )
+        rl.addWidget(self.preview_lbl)
+
+        redraw_lbl = QLabel("Redraw cleanly to replace this glyph cell:")
+        redraw_lbl.setObjectName("MutedText")
+        rl.addWidget(redraw_lbl)
+
+        self.pad = DrawingPadWidget(width=310, height=160)
+        rl.addWidget(self.pad)
+
+        stroke_r = QHBoxLayout()
+        for w_px, nm in [(3, "Fine"), (5, "Med"), (8, "Bold")]:
+            bs = AnimatedButton(nm, "ghost", compact=True)
+            bs.clicked.connect(lambda _c=False, w=w_px: self.pad.set_pen_width(w))
+            stroke_r.addWidget(bs)
+        stroke_r.addStretch(1)
+        b_u = AnimatedButton("Undo", "ghost", compact=True)
+        b_u.clicked.connect(self.pad.undo)
+        b_c = AnimatedButton("Clear", "ghost", compact=True)
+        b_c.clicked.connect(self.pad.clear)
+        stroke_r.addWidget(b_u)
+        stroke_r.addWidget(b_c)
+        rl.addLayout(stroke_r)
+
+        act1 = QHBoxLayout()
+        b_save = AnimatedButton("Save Fixed Glyph", "success")
+        b_save.clicked.connect(self._save_pad_glyph)
+        b_up = AnimatedButton("Upload Photo...", "secondary")
+        b_up.clicked.connect(self._upload_replacement)
+        act1.addWidget(b_save, 1)
+        act1.addWidget(b_up)
+        rl.addLayout(act1)
+
+        act2 = QHBoxLayout()
+        b_del = AnimatedButton("Delete Cell", "danger", compact=True)
+        b_del.clicked.connect(self._delete_current_cell)
+        b_cls = AnimatedButton("Close", "secondary", compact=True)
+        b_cls.clicked.connect(self.accept)
+        act2.addWidget(b_del)
+        act2.addStretch(1)
+        act2.addWidget(b_cls)
+        rl.addLayout(act2)
+
+        root.addWidget(right, 5)
+
+    def _refresh_tiles(self):
+        self._cells = self.backend.list_base_glyph_cells()
+        ready_cnt = 0
+        for idx, (disp, _sub, _stem, p, exists) in enumerate(self._cells):
+            btn = self._tile_buttons[idx]
+            is_sel = (idx == self._selected_idx)
+            bd = Palette.ACCENT if is_sel else (Palette.GREEN if exists else Palette.BORDER)
+            bg = "#FFFFFF" if exists else Palette.INPUT_BG
+            fg = "#0F172A" if exists else Palette.MUTED_TEXT
+            bw = 2 if is_sel else 1
+            if exists:
+                ready_cnt += 1
+                pm = QPixmap(str(p))
+                if not pm.isNull():
+                    btn.setIcon(QIcon(pm.scaled(36, 36, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)))
+                    btn.setIconSize(pm.scaled(32, 32, Qt.AspectRatioMode.KeepAspectRatio).size())
+                    btn.setText("")
+                else:
+                    btn.setIcon(QIcon())
+                    btn.setText(disp)
+            else:
+                btn.setIcon(QIcon())
+                btn.setText(disp)
+            btn.setStyleSheet(
+                f"QPushButton {{ background-color: {bg}; color: {fg}; border: {bw}px solid {bd}; "
+                f"border-radius: 7px; font-weight: 700; font-size: 11pt; padding: 2px; }}"
+            )
+        self.grid_summary.setText(f"{ready_cnt}/{len(self._cells)} core calibration cells ready. Click any tile to replace or clean.")
+
+    def _select_cell(self, idx: int):
+        self._selected_idx = idx
+        disp, sub, stem, p, exists = self._cells[idx]
+        self.sel_title.setText(f"Glyph '{disp}'  ({sub}/{stem}.png)")
+        self.sel_badge.update_badge("EXTRACTED" if exists else "MISSING", "green" if exists else "orange")
+        self.pad.clear()
+        if exists:
+            pm = QPixmap(str(p))
+            if not pm.isNull():
+                self.preview_lbl.setPixmap(pm.scaled(130, 96, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+            else:
+                self.preview_lbl.setPixmap(QPixmap())
+                self.preview_lbl.setText("Corrupt image")
+        else:
+            self.preview_lbl.setPixmap(QPixmap())
+            self.preview_lbl.setText(f"No '{disp}' extracted yet")
+        self._refresh_tiles()
+
+    def _save_pad_glyph(self):
+        _disp, sub, stem, _p, _exists = self._cells[self._selected_idx]
+        try:
+            self.backend.save_base_glyph(sub, stem, self.pad.export_qimage())
+        except Exception as exc:
+            QMessageBox.warning(self, "Nothing Drawn", str(exc))
+            return
+        self._select_cell(self._selected_idx)
+        if self.on_changed:
+            self.on_changed()
+
+    def _upload_replacement(self):
+        disp, sub, stem, _p, _exists = self._cells[self._selected_idx]
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            f"Upload Replacement Photo for '{disp}'",
+            str(self.backend.workspace),
+            "Images (*.png *.jpg *.jpeg *.bmp *.webp);;All Files (*.*)",
+        )
+        if not path:
+            return
+        try:
+            self.backend.save_base_glyph(sub, stem, path)
+        except Exception as exc:
+            QMessageBox.warning(self, "Import Failed", str(exc))
+            return
+        self._select_cell(self._selected_idx)
+        if self.on_changed:
+            self.on_changed()
+
+    def _delete_current_cell(self):
+        _disp, sub, stem, _p, exists = self._cells[self._selected_idx]
+        if exists:
+            self.backend.delete_base_glyph(sub, stem)
+            self._select_cell(self._selected_idx)
+            if self.on_changed:
+                self.on_changed()
 
 
 class CollectHandwritingView(SmoothScrollPage):
@@ -137,20 +345,36 @@ class CollectHandwritingView(SmoothScrollPage):
         row_act.setSpacing(8)
         b_ext = AnimatedButton("3. Extract 79 Glyphs Into Bank", "success")
         b_ext.clicked.connect(self._extract_glyphs)
+        b_insp = AnimatedButton("Inspect / Fix Cells (79)", "primary")
+        b_insp.clicked.connect(self._open_glyph_inspector)
         b_grid = AnimatedButton("Preview Grid", "secondary")
         b_grid.clicked.connect(self._show_extracted_preview)
-        b_spec = AnimatedButton("Visual Copy Guide PDF", "ghost")
-        b_spec.clicked.connect(self._generate_specimen_pdf)
         row_act.addWidget(b_ext)
+        row_act.addWidget(b_insp)
         row_act.addWidget(b_grid)
-        row_act.addWidget(b_spec)
         row_act.addStretch(1)
         self.cal_card.body_layout.addLayout(row_act)
+
+        row_p2 = QHBoxLayout()
+        row_p2.setSpacing(8)
+        b_p2 = AnimatedButton("Auto-Extract Words from Page 2 Photo...", "secondary")
+        b_p2.clicked.connect(self._extract_page2_words)
+        b_spec = AnimatedButton("Visual Copy Guide PDF", "ghost")
+        b_spec.clicked.connect(self._generate_specimen_pdf)
+        row_p2.addWidget(b_p2)
+        row_p2.addWidget(b_spec)
+        row_p2.addStretch(1)
+        self.cal_card.body_layout.addLayout(row_p2)
 
         split.addWidget(self.cal_card, 5)
         self.glyph_preview = ImagePreviewCard("Glyph / Sheet Preview", min_height=310)
         split.addWidget(self.glyph_preview, 4)
         lay.addWidget(self.opt_a_split)
+        enable_file_drop(
+            self.cal_card,
+            (".jpg", ".jpeg", ".png", ".bmp", ".tiff", ".webp"),
+            self._on_sheet_photo_dropped,
+        )
 
         # Custom Letter & Whole-Word Variations Studio
         self.var_card = CardFrame(
@@ -351,6 +575,11 @@ class CollectHandwritingView(SmoothScrollPage):
         self.raw_card.body_layout.addLayout(b_row)
         lay.addWidget(self.raw_card)
         lay.addStretch(1)
+        enable_file_drop(
+            self.raw_card,
+            (".pdf", ".jpg", ".jpeg", ".png", ".bmp", ".tiff", ".webp"),
+            self._on_raw_files_dropped,
+        )
 
     def _pair(self, grid: QGridLayout, r: int, c: int, label: str, widget):
         lbl = QLabel(label)
@@ -486,6 +715,33 @@ class CollectHandwritingView(SmoothScrollPage):
         else:
             self.glyph_preview.set_empty_message("No extracted_glyphs_preview.png yet.\nRun Extract Glyphs after selecting your calibration photo.")
 
+    def _open_glyph_inspector(self):
+        dlg = GlyphInspectorDialog(self.backend, on_changed=self.app.refresh_all_views, parent=self)
+        dlg.exec()
+        self.app.refresh_all_views()
+
+    def _extract_page2_words(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Select Page 2 Sentences / Notebook Photo",
+            str(self.backend.workspace / "data" / "raw_assignments"),
+            "Images (*.jpg *.jpeg *.png *.bmp *.tiff *.webp);;All Files (*.*)",
+        )
+        if not path:
+            return
+        imported = self.backend.import_files_to([path], "data/raw_assignments", unique=True)
+        target = str(imported[0] if imported else path)
+
+        def done(_rc):
+            self.backend.refresh_disk_async(self.app.trigger_refresh_from_thread)
+            self.app.refresh_all_views()
+
+        self.app.run_background_task(
+            "Auto-Extract Words from Page 2",
+            lambda log: self.backend.run_script("setup_glyphs.py", ["--extract_page2", target, "--ink", self._ink_mode], log),
+            done,
+        )
+
     def _generate_specimen_pdf(self):
         out_pdf = self.backend.workspace / "output_pages" / "Handwriting_Visual_Guide.pdf"
         legacy_pdf = self.backend.workspace / "output_pages" / "DSA_Handwriting_Specimen_Guide.pdf"
@@ -497,6 +753,24 @@ class CollectHandwritingView(SmoothScrollPage):
             self.app.refresh_all_views()
 
         self.app.run_background_task("Generate 2-Page Visual Copy Guide PDF", lambda log: self.backend.run_script("generate_specimen_pdf.py", [], log), done)
+
+    def _on_sheet_photo_dropped(self, paths: list[str]):
+        if not paths:
+            return
+        imported = self.backend.import_files_to([paths[0]], "data/raw_assignments", unique=True)
+        if imported:
+            self.sheet_entry.setText(str(imported[0]))
+            self.glyph_preview.load_image(imported[0])
+            self.app.append_log(f"[Drag & Drop] Loaded calibration photo: {imported[0].name}")
+        self.app.refresh_all_views()
+
+    def _on_raw_files_dropped(self, paths: list[str]):
+        if not paths:
+            return
+        imported = self.backend.import_files_to(paths, "data/raw_assignments", unique=True)
+        if imported:
+            self.app.append_log(f"[Drag & Drop] Imported {len(imported)} handwriting file(s) to data/raw_assignments/.")
+        self.app.refresh_all_views()
 
     def _add_raw_writings(self):
         paths, _ = QFileDialog.getOpenFileNames(

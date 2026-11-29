@@ -5,10 +5,11 @@ Dashboard / Engine Setup Wizard & Settings Views (Dark, Dracula & Light theme aw
 """
 
 import shutil
+import sys
 import threading
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPen
+from PySide6.QtCore import QUrl, Qt, Signal
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QPainter, QPen
 from PySide6.QtWidgets import (
     QButtonGroup,
     QComboBox,
@@ -26,7 +27,7 @@ from PySide6.QtWidgets import (
 )
 
 from gui.api_helper import DEFAULT_MODELS, test_api_connection
-from gui.backend import AppBackend, DiskUsageInfo, EnvStatus, format_bytes
+from gui.backend import APP_VERSION, AppBackend, DiskUsageInfo, EnvStatus, GITHUB_RELEASES_URL, format_bytes
 from gui.theme import MONO_FONT, Palette, THEMES, UI_FONT
 from gui.widgets import (
     AnimatedButton,
@@ -169,17 +170,19 @@ class WelcomeSetupView(SmoothScrollPage):
         self.card_a = QFrame()
         self.card_a.setObjectName("SelectableCard")
         self.card_a.setProperty("tone", "cyan")
+        self.card_a.setMinimumWidth(0)
         self.card_a.setCursor(Qt.CursorShape.PointingHandCursor)
         ca = QVBoxLayout(self.card_a)
         ca.setContentsMargins(18, 16, 18, 16)
         ca.setSpacing(10)
 
         ca_top = QHBoxLayout()
+        ca_top.setSpacing(8)
         ta = QLabel("Option A: Personal Glyph Engine")
         ta.setObjectName("CardTitle")
-        ca_top.addWidget(ta)
-        ca_top.addStretch(1)
-        self.badge_a = StatusBadge("RECOMMENDED", "green")
+        ta.setWordWrap(True)
+        ca_top.addWidget(ta, 1)
+        self.badge_a = StatusBadge("Recommended", "green")
         ca_top.addWidget(self.badge_a)
         ca.addLayout(ca_top)
 
@@ -206,17 +209,19 @@ class WelcomeSetupView(SmoothScrollPage):
         self.card_b = QFrame()
         self.card_b.setObjectName("SelectableCard")
         self.card_b.setProperty("tone", "orange")
+        self.card_b.setMinimumWidth(0)
         self.card_b.setCursor(Qt.CursorShape.PointingHandCursor)
         cb = QVBoxLayout(self.card_b)
         cb.setContentsMargins(18, 16, 18, 16)
         cb.setSpacing(10)
 
         cb_top = QHBoxLayout()
-        tb = QLabel("Option B: DiffusionPen AI (Heavy Training)")
+        cb_top.setSpacing(8)
+        tb = QLabel("Option B: DiffusionPen AI")
         tb.setObjectName("CardTitle")
-        cb_top.addWidget(tb)
-        cb_top.addStretch(1)
-        self.badge_b = StatusBadge("DEEP LEARNING", "orange")
+        tb.setWordWrap(True)
+        cb_top.addWidget(tb, 1)
+        self.badge_b = StatusBadge("Deep Learning", "orange")
         cb_top.addWidget(self.badge_b)
         cb.addLayout(cb_top)
 
@@ -339,11 +344,24 @@ class WelcomeSetupView(SmoothScrollPage):
             w.style().unpolish(w)
             w.style().polish(w)
 
+    @staticmethod
+    def _compact_hw_label(gpu_name: str, has_gpu: bool) -> str:
+        if not has_gpu:
+            return "CPU Mode"
+        short = gpu_name.replace("NVIDIA GeForce ", "").replace("NVIDIA ", "")
+        # Trim ", 24576 MiB" -> " (24 GB)" if present
+        if "MiB" in short and "," in short:
+            parts = [p.strip() for p in short.split(",", 1)]
+            digits = "".join(c for c in parts[1] if c.isdigit())
+            if digits:
+                gb = round(int(digits) / 1024.0)
+                return f"GPU: {parts[0]} ({gb} GB)"
+        return f"GPU: {short[:26]}"
+
     def refresh_status(self, env: EnvStatus):
-        self.hw_badge.update_badge(
-            f"GPU: {env.gpu_name}" if env.has_nvidia_gpu else env.gpu_name,
-            "green" if env.has_nvidia_gpu else "orange",
-        )
+        short_hw = self._compact_hw_label(env.gpu_name, env.has_nvidia_gpu)
+        self.hw_badge.update_badge(short_hw, "green" if env.has_nvidia_gpu else "orange")
+        self.hw_badge.setToolTip(env.gpu_name)
         if not env.has_nvidia_gpu and not self.backend.config.get("setup_completed"):
             self._torch_variant = "cpu"
             self.radio_cpu.blockSignals(True)
@@ -355,15 +373,15 @@ class WelcomeSetupView(SmoothScrollPage):
         self.kpi_tpls.set_stat(str(env.templates_count), "Blank ruled pages")
         self.kpi_docs.set_stat(str(env.input_docs_count), f"{env.output_pdfs_count} output PDF(s)")
         eng_str = "Option A + B" if (env.show_option_a and env.show_option_b) else ("Option B" if env.show_option_b else "Option A")
-        self.kpi_engine.set_stat(eng_str, env.gpu_name[:34])
+        self.kpi_engine.set_stat(eng_str, short_hw)
 
-        self.badge_a.update_badge("INSTALLED & READY" if env.option_a_ready else "RECOMMENDED (~180 MB)", "green" if env.option_a_ready else "cyan")
+        self.badge_a.update_badge("Ready" if env.option_a_ready else "~180 MB", "green" if env.option_a_ready else "cyan")
         if env.option_b_ready:
-            self.badge_b.update_badge("INSTALLED & WEIGHTS READY", "green")
+            self.badge_b.update_badge("Weights Ready", "green")
         elif env.option_b_packages_ready:
-            self.badge_b.update_badge("PKGS READY (NEEDS WEIGHTS)", "yellow")
+            self.badge_b.update_badge("Pkgs Ready", "yellow")
         else:
-            self.badge_b.update_badge("DEEP LEARNING (~4.5+ GB)", "orange")
+            self.badge_b.update_badge("~4.5 GB DL", "orange")
 
         opt = self._selected_opt
         opt_lbl = "A + B" if opt == "BOTH" else opt
@@ -430,16 +448,19 @@ class SettingsView(SmoothScrollPage):
     """Settings view: Live Theme Switcher (Dark / Dracula / Light), Disk Space, AI API & Engine Downloads."""
 
     _sig_api_test_done = Signal(bool, str)
+    _sig_update_done = Signal(bool, str, str, str)
 
     def __init__(self, backend: AppBackend, app_ctrl, parent=None):
         super().__init__(parent)
         self.backend = backend
         self.app = app_ctrl
         self._torch_variant = self.backend.config.get("pytorch_variant", "cuda124")
+        self._latest_release_url = GITHUB_RELEASES_URL
         self._pkg_pills: dict[str, QLabel] = {}
         self._weight_pills: dict[str, QLabel] = {}
         self._theme_cards: dict[str, _ThemeMiniCard] = {}
         self._sig_api_test_done.connect(self._on_api_test_done)
+        self._sig_update_done.connect(self._on_update_checked)
         self._build_ui()
 
     def _build_ui(self):
@@ -707,6 +728,34 @@ class SettingsView(SmoothScrollPage):
         f_row2.addStretch(1)
         f_card.body_layout.addLayout(f_row2)
         lay.addWidget(f_card)
+
+        # 8. App Updates & OS Desktop Integration Card
+        self.upd_card = CardFrame(
+            f"App Updates & System Integration (v{APP_VERSION})",
+            "Check GitHub Releases for newer builds or register a Linux desktop menu shortcut.",
+            badge_text=f"v{APP_VERSION}",
+            badge_tone="cyan",
+        )
+        self.upd_status_lbl = QLabel(f"Installed version: v{APP_VERSION}")
+        self.upd_status_lbl.setObjectName("MutedText")
+        self.upd_status_lbl.setWordWrap(True)
+        self.upd_card.body_layout.addWidget(self.upd_status_lbl)
+
+        u_row = QHBoxLayout()
+        u_row.setSpacing(8)
+        self.upd_check_btn = AnimatedButton("Check for Updates", "primary")
+        self.upd_check_btn.clicked.connect(self._check_for_updates)
+        self.upd_open_btn = AnimatedButton("Open Releases Page", "secondary")
+        self.upd_open_btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(self._latest_release_url)))
+        u_row.addWidget(self.upd_check_btn)
+        u_row.addWidget(self.upd_open_btn)
+        if sys.platform.startswith("linux"):
+            b_desk = AnimatedButton("Add to Linux App Menu (.desktop)", "secondary")
+            b_desk.clicked.connect(self._install_linux_desktop)
+            u_row.addWidget(b_desk)
+        u_row.addStretch(1)
+        self.upd_card.body_layout.addLayout(u_row)
+        lay.addWidget(self.upd_card)
         lay.addStretch(1)
 
     def _on_theme_picked(self, theme_key: str):
@@ -809,6 +858,32 @@ class SettingsView(SmoothScrollPage):
             self.app.append_log(f"[Cleanup] Removed cached bootstrap tools in {tools_dir}")
         self.backend.refresh_disk_async(self.app.trigger_refresh_from_thread)
         self.app.refresh_all_views()
+
+    def _check_for_updates(self):
+        self.upd_check_btn.setEnabled(False)
+        self.upd_status_lbl.setText("Checking GitHub releases/latest...")
+
+        def worker():
+            has_upd, tag, url, msg = self.backend.check_latest_release()
+            self._sig_update_done.emit(has_upd, tag, url, msg)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_update_checked(self, has_upd: bool, tag: str, url: str, msg: str):
+        self.upd_check_btn.setEnabled(True)
+        self._latest_release_url = url or GITHUB_RELEASES_URL
+        self.upd_status_lbl.setText(msg)
+        self.upd_status_lbl.setObjectName("SuccessText" if not has_upd else "AccentHeading")
+        self.upd_status_lbl.style().unpolish(self.upd_status_lbl)
+        self.upd_status_lbl.style().polish(self.upd_status_lbl)
+        if self.upd_card.badge:
+            self.upd_card.badge.update_badge(f"NEW: {tag}" if has_upd else f"v{APP_VERSION}", "green" if not has_upd else "orange")
+
+    def _install_linux_desktop(self):
+        ok, path_str = self.backend.install_linux_desktop_shortcut()
+        if ok:
+            self.app.append_log(f"[Linux Desktop] Installed application menu entry: {path_str}")
+            QMessageBox.information(self, "Desktop Shortcut Added", f"Added to your Linux App Menu cleanly:\n{path_str}")
 
     def _update_disk_ui(self, d: DiskUsageInfo):
         self.disk_a_kpi.set_stat(format_bytes(d.option_a_total), f"Pkgs {format_bytes(d.option_a_pkgs_bytes)} + Glyphs {format_bytes(d.option_a_data_bytes)}")

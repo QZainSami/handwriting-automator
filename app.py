@@ -8,7 +8,7 @@ import threading
 from pathlib import Path
 
 from PySide6.QtCore import QEasingCurve, QPropertyAnimation, Qt, QTimer, QVariantAnimation, Signal
-from PySide6.QtGui import QColor, QFont, QIcon, QPixmap, QTextCharFormat, QTextCursor
+from PySide6.QtGui import QColor, QFont, QGuiApplication, QIcon, QPixmap, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -95,8 +95,7 @@ class HandwritingAutomatorWindow(QMainWindow):
 
     def _configure_window(self):
         self.setWindowTitle("Handwriting Automator")
-        self.resize(1340, 860)
-        self.setMinimumSize(1020, 680)
+        self._did_initial_show_clamp = False
 
         base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
         for icon_name in ("app_icon.ico", "app_icon.png"):
@@ -105,7 +104,52 @@ class HandwritingAutomatorWindow(QMainWindow):
                 self.setWindowIcon(QIcon(str(icon_path)))
                 break
 
-        apply_dark_titlebar(self)
+        self.clamp_and_center_to_screen(center=True)
+
+    def clamp_and_center_to_screen(self, center: bool = False):
+        """Ensure the window always fits cleanly inside the monitor's usable work area."""
+        screen = self.screen() or QGuiApplication.primaryScreen()
+        if screen is None:
+            self.setMinimumSize(860, 580)
+            self.resize(1180, 740)
+            return
+
+        avail = screen.availableGeometry()
+        min_w = min(860, max(680, avail.width() - 40))
+        min_h = min(560, max(480, avail.height() - 64))
+        self.setMinimumSize(min_w, min_h)
+
+        # Account for OS title bar (~36px) & frame padding (~24px)
+        max_client_w = max(min_w, avail.width() - 44)
+        max_client_h = max(min_h, avail.height() - 72)
+
+        if center:
+            target_w = min(1220, max_client_w)
+            target_h = min(780, max_client_h)
+            self.resize(target_w, target_h)
+            pos_x = avail.x() + max(0, (avail.width() - target_w) // 2)
+            pos_y = avail.y() + max(0, (avail.height() - target_h - 24) // 2)
+            self.move(pos_x, pos_y)
+            return
+
+        cur_w = min(self.width(), max_client_w)
+        cur_h = min(self.height(), max_client_h)
+        if cur_w != self.width() or cur_h != self.height():
+            self.resize(cur_w, cur_h)
+
+        fg = self.frameGeometry()
+        new_x = max(avail.left(), min(fg.left(), avail.right() - fg.width() + 1))
+        new_y = max(avail.top(), min(fg.top(), avail.bottom() - fg.height() + 1))
+        if new_x != fg.left() or new_y != fg.top():
+            self.move(new_x, new_y)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if not self._did_initial_show_clamp:
+            self._did_initial_show_clamp = True
+            apply_dark_titlebar(self)
+            # Run once after OS window chrome is realized to guarantee 0px off-screen overflow
+            QTimer.singleShot(0, lambda: self.clamp_and_center_to_screen(center=False))
 
     def _build_layout(self):
         root_w = QWidget()

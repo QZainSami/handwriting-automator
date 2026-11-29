@@ -63,7 +63,7 @@ a = Analysis(
     [r"{app_py}"],
     pathex=[r"{root}"],
     binaries=[],
-    datas=[(r"{ico_path}", "assets"), (r"{png_path}", "assets"), (r"{chev_path}", "assets")],
+    datas=[(r"{ico_path}", "assets"), (r"{png_path}", "assets"), (r"{chev_path}", "assets"), (r"{bundled_repo}", "bundled_repo")],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={{}},
@@ -122,7 +122,7 @@ a = Analysis(
     [r"{app_py}"],
     pathex=[r"{root}"],
     binaries=[],
-    datas=[(r"{png_path}", "assets"), (r"{chev_path}", "assets")],
+    datas=[(r"{png_path}", "assets"), (r"{chev_path}", "assets"), (r"{bundled_repo}", "bundled_repo")],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={{}},
@@ -241,8 +241,9 @@ def package_linux_bundle(png_path: Path):
     # Copy user-facing scripts alongside so offline/portable tar users already have every script
     portable_files = [
         "1_prepare_dataset.py", "2_finetune_model.py", "3_render_on_template.py",
-        "setup_glyphs.py", "dsa_diagram_renderer.py", "download_weights.py",
-        "generate_specimen_pdf.py", "requirements.txt", "requirements_option_a.txt", "LICENSE",
+        "diffusionpen_infer.py", "setup_glyphs.py", "dsa_diagram_renderer.py",
+        "download_weights.py", "generate_specimen_pdf.py",
+        "requirements.txt", "requirements_option_a.txt", "LICENSE",
     ]
     tar_stage = BUILD_DIR / "HandwritingAutomator-Linux-x86_64"
     if tar_stage.exists():
@@ -308,6 +309,41 @@ def package_linux_bundle(png_path: Path):
     print(f"[AppImage] Prepared AppDir at: {appdir}")
 
 
+def _stage_bundled_repo() -> Path:
+    """Gather core Option A + DiffusionPen Python scripts cleanly for offline standalone binaries (<300 KB)."""
+    stage = BUILD_DIR / "bundled_repo"
+    if stage.exists():
+        shutil.rmtree(stage)
+    stage.mkdir(parents=True, exist_ok=True)
+
+    root_files = [
+        "1_prepare_dataset.py", "2_finetune_model.py", "3_render_on_template.py",
+        "diffusionpen_infer.py", "setup_glyphs.py", "dsa_diagram_renderer.py",
+        "download_weights.py", "generate_specimen_pdf.py",
+        "requirements.txt", "requirements_option_a.txt", "LICENSE",
+    ]
+    for fn in root_files:
+        src = ROOT / fn
+        if src.exists():
+            shutil.copy2(src, stage / fn)
+
+    dp_src = ROOT / "DiffusionPen"
+    if dp_src.exists():
+        for ext in ("*.py", "*.json", "*.txt"):
+            for fp in dp_src.rglob(ext):
+                rel = fp.relative_to(ROOT)
+                rel_low = [p.lower() for p in rel.parts]
+                # Skip large downloaded weights, checkpoints, or cached outputs
+                if any(bad in rel_low for bad in ("finetuned_diffusionpen", "diffusionpen_iam_model_path", "stable-diffusion-v1-5", "style_models", "iam_data", "__pycache__")):
+                    continue
+                if fp.stat().st_size > 500_000:
+                    continue
+                dest = stage / rel
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(fp, dest)
+    return stage
+
+
 def main():
     parser = argparse.ArgumentParser(description="Build standalone Handwriting Automator binary")
     parser.add_argument("--target", choices=["auto", "windows", "linux"], default="auto")
@@ -324,6 +360,7 @@ def main():
 
     _, pyinstaller_exe = _ensure_build_venv(target)
     chev_path = ASSETS_DIR / "chevron_down.svg"
+    bundled_repo_dir = _stage_bundled_repo()
     spec_file = BUILD_DIR / "HandwritingAutomator.spec"
 
     if target == "windows":
@@ -333,6 +370,7 @@ def main():
             ico_path=str(ico_path),
             png_path=str(png_path),
             chev_path=str(chev_path),
+            bundled_repo=str(bundled_repo_dir),
             prune_tuple=repr(WIN_PRUNE_DLL_PREFIXES),
         )
     else:
@@ -341,6 +379,7 @@ def main():
             root=str(ROOT),
             png_path=str(png_path),
             chev_path=str(chev_path),
+            bundled_repo=str(bundled_repo_dir),
             prune_tuple=repr(LINUX_PRUNE_SO_PREFIXES),
         )
     spec_file.write_text(spec_content, encoding="utf-8")

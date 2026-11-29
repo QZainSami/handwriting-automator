@@ -13,6 +13,8 @@ from PySide6.QtCore import (
     Property,
     QByteArray,
     QEasingCurve,
+    QEvent,
+    QObject,
     QPoint,
     QPropertyAnimation,
     QRectF,
@@ -334,6 +336,7 @@ class KpiStatCard(QFrame):
         self._tone = tone
         self.setObjectName("KpiCard")
         self.setMinimumHeight(88)
+        self.setMinimumWidth(0)
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(16, 12, 14, 12)
@@ -345,13 +348,14 @@ class KpiStatCard(QFrame):
         lay.addWidget(self.lbl_top)
 
         self.lbl_val = QLabel(value)
-        self.lbl_val.setFont(QFont(UI_FONT, 19, QFont.Weight.Bold))
+        self.lbl_val.setFont(QFont(UI_FONT, 18, QFont.Weight.Bold))
         self.lbl_val.setStyleSheet("background: transparent;")
         lay.addWidget(self.lbl_val)
 
         self.lbl_sub = QLabel(subtext)
         self.lbl_sub.setObjectName("MutedText")
         self.lbl_sub.setStyleSheet("font-size: 8.2pt; background: transparent;")
+        self.lbl_sub.setWordWrap(True)
         lay.addWidget(self.lbl_sub)
 
     def set_stat(self, value: str, subtext: str = "", tone: Optional[str] = None):
@@ -449,6 +453,7 @@ class CardFrame(QFrame):
     ):
         super().__init__(parent)
         self.setObjectName("CardFrame")
+        self.setMinimumWidth(0)
         self.body_layout = QVBoxLayout(self)
         self.body_layout.setContentsMargins(18, 15, 18, 15)
         self.body_layout.setSpacing(9)
@@ -544,11 +549,18 @@ class SmoothScrollPage(QScrollArea):
         self.page_layout.setSpacing(14)
         self.setWidget(self.container)
 
+    def _sync_viewport_width(self):
+        vw = self.viewport().width()
+        if vw > 180:
+            self.container.setMaximumWidth(vw)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._sync_viewport_width()
+
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        vw = self.viewport().width()
-        if vw > 200:
-            self.container.setMaximumWidth(vw)
+        self._sync_viewport_width()
 
 
 class AnimatedStackedWidget(QStackedWidget):
@@ -1068,7 +1080,7 @@ class PenColorSwatch(QWidget):
         self.hex_color = hex_color
         self.is_original = is_original
         self._selected = False
-        self.setFixedSize(28, 28)
+        self.setFixedSize(24, 24)
         self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self.setToolTip(label)
 
@@ -1090,7 +1102,7 @@ class PenColorSwatch(QWidget):
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawEllipse(QRectF(2.0, 2.0, self.width() - 4, self.height() - 4))
 
-        inner_r = 8.0 if self._selected else 9.0
+        inner_r = 7.0 if self._selected else 8.0
         rect = QRectF(cx - inner_r, cy - inner_r, inner_r * 2, inner_r * 2)
         if self.is_original:
             grad = QLinearGradient(rect.topLeft(), rect.bottomRight())
@@ -1127,7 +1139,7 @@ class PenColorPicker(QWidget):
 
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(4)
+        lay.setSpacing(2)
 
         for key, label, hx, is_orig in self.PRESETS:
             sw = PenColorSwatch(key, label, hx, is_original=is_orig, parent=self)
@@ -1168,3 +1180,46 @@ class PenColorPicker(QWidget):
         col = QColorDialog.getColor(init_col, self, "Choose Custom Pen Ink Color")
         if col.isValid():
             self.set_color(col.name().upper())
+
+
+class _FileDropFilter(QObject):
+    """Lightweight event filter adding clean native drag-and-drop file handling to any card/widget."""
+
+    def __init__(self, extensions: tuple, on_files, parent=None):
+        super().__init__(parent)
+        self._exts = {e.lower() for e in extensions}
+        self._on_files = on_files
+
+    def _matching_paths(self, mime_data) -> list[str]:
+        if mime_data is None or not mime_data.hasUrls():
+            return []
+        matched = []
+        for url in mime_data.urls():
+            if url.isLocalFile():
+                lp = url.toLocalFile()
+                if not self._exts or Path(lp).suffix.lower() in self._exts:
+                    matched.append(lp)
+        return matched
+
+    def eventFilter(self, obj, event):
+        et = event.type()
+        if et in (QEvent.Type.DragEnter, QEvent.Type.DragMove):
+            if self._matching_paths(event.mimeData()):
+                event.acceptProposedAction()
+                return True
+        elif et == QEvent.Type.Drop:
+            paths = self._matching_paths(event.mimeData())
+            if paths:
+                event.acceptProposedAction()
+                self._on_files(paths)
+                return True
+        return super().eventFilter(obj, event)
+
+
+def enable_file_drop(widget, extensions: tuple, on_files):
+    """Enable native desktop file drag-and-drop filtered by suffix tuple (e.g. ('.docx', '.pdf'))."""
+    widget.setAcceptDrops(True)
+    filt = _FileDropFilter(extensions, on_files, parent=widget)
+    widget.installEventFilter(filt)
+    widget._file_drop_filter = filt
+    return filt
