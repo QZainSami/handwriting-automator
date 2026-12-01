@@ -977,6 +977,49 @@ class AppBackend:
                 pass
         return {}
 
+    def read_option_b_eval(self) -> dict:
+        """Load cached Option B evaluation summary from .cache/option_b_eval.json."""
+        ep = self.cache_dir / "option_b_eval.json"
+        if ep.exists():
+            try:
+                return json.loads(ep.read_text(encoding="utf-8"))
+            except Exception:
+                pass
+        return {}
+
+    def read_option_b_metrics(self, save_name: str = "finetuned_diffusionpen") -> dict:
+        """Load Stage 1 (style_metrics.json) and Stage 2 (training_metrics.json) histories."""
+        dp_dir = self.workspace / "DiffusionPen"
+        out = {"diffusion_epochs": [], "style_epochs": []}
+        diff_p = dp_dir / save_name / "training_metrics.json"
+        if diff_p.exists():
+            try:
+                data = json.loads(diff_p.read_text(encoding="utf-8"))
+                out["diffusion_epochs"] = list(data.get("diffusion_epochs") or [])
+            except Exception:
+                pass
+        st_p = dp_dir / "style_models" / "style_metrics.json"
+        if st_p.exists():
+            try:
+                data = json.loads(st_p.read_text(encoding="utf-8"))
+                out["style_epochs"] = list(data.get("style_epochs") or [])
+            except Exception:
+                pass
+        return out
+
+    def list_option_b_epoch_images(self, save_name: str = "finetuned_diffusionpen") -> List[Path]:
+        """List generated epoch sample grids (e.g. 0_ema.jpg, 10_ema.jpg, ...) sorted numerically."""
+        img_dir = self.workspace / "DiffusionPen" / save_name / "images"
+        if not img_dir.exists():
+            return []
+
+        def _epoch_num(p: Path) -> tuple[int, str]:
+            stem = p.stem.split("_")[0]
+            return (int(stem), p.name) if stem.isdigit() else (-1, p.name)
+
+        files = [p for p in img_dir.iterdir() if p.is_file() and p.suffix.lower() in VALID_IMAGE_EXTS]
+        return sorted(files, key=_epoch_num)
+
     def list_base_glyph_cells(self) -> List[Tuple[str, str, str, Path, bool]]:
         """Returns all 79 calibration cells [(display_char, sub, stem, path, exists), ...]."""
         ug = self.workspace / "data" / "user_glyphs"
@@ -1856,7 +1899,7 @@ class AppBackend:
         # 1. Core scripts & requirement manifests
         script_files = [
             "1_prepare_dataset.py", "2_finetune_model.py", "3_render_on_template.py",
-            "diffusionpen_infer.py", "setup_glyphs.py", "dsa_diagram_renderer.py",
+            "diffusionpen_infer.py", "evaluate_option_b.py", "setup_glyphs.py", "dsa_diagram_renderer.py",
             "download_weights.py", "generate_specimen_pdf.py",
             "requirements.txt", "requirements_option_a.txt", "LICENSE",
         ]

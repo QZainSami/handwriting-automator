@@ -977,9 +977,12 @@ class SettingsView(SmoothScrollPage):
         b_pkgs.clicked.connect(lambda: self._run_install("B", packages=True, weights=False))
         b_wts = AnimatedButton("Download Weights Only", "secondary")
         b_wts.clicked.connect(lambda: self._run_install("B", packages=False, weights=True))
+        self.eval_b_btn = AnimatedButton("Evaluate Model Quality...", "secondary")
+        self.eval_b_btn.clicked.connect(self._open_eval_dialog)
         row_b.addWidget(b_full)
         row_b.addWidget(b_pkgs)
         row_b.addWidget(b_wts)
+        row_b.addWidget(self.eval_b_btn)
         row_b.addStretch(1)
         self.opt_b_card.body_layout.addLayout(row_b)
         lay.addWidget(self.opt_b_card)
@@ -1142,6 +1145,11 @@ class SettingsView(SmoothScrollPage):
             self.app.append_log(f"[Cleanup] Removed cached bootstrap tools in {tools_dir}")
         self.backend.refresh_disk_async(self.app.trigger_refresh_from_thread)
         self.app.refresh_all_views()
+
+    def _open_eval_dialog(self):
+        from gui.views_eval import OptionBEvalDialog
+        dlg = OptionBEvalDialog(self.backend, self.app, parent=self)
+        dlg.exec()
 
     def _open_transfer_dialog(self):
         dlg = TransferStorageDialog(self.backend, self.app, parent=self)

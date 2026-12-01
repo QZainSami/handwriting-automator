@@ -251,7 +251,7 @@ def package_linux_bundle(png_path: Path):
     # Copy user-facing scripts alongside so offline/portable tar users already have every script
     portable_files = [
         "1_prepare_dataset.py", "2_finetune_model.py", "3_render_on_template.py",
-        "diffusionpen_infer.py", "setup_glyphs.py", "dsa_diagram_renderer.py",
+        "diffusionpen_infer.py", "evaluate_option_b.py", "setup_glyphs.py", "dsa_diagram_renderer.py",
         "download_weights.py", "generate_specimen_pdf.py",
         "requirements.txt", "requirements_option_a.txt", "LICENSE",
     ]
@@ -328,7 +328,7 @@ def _stage_bundled_repo() -> Path:
 
     root_files = [
         "1_prepare_dataset.py", "2_finetune_model.py", "3_render_on_template.py",
-        "diffusionpen_infer.py", "setup_glyphs.py", "dsa_diagram_renderer.py",
+        "diffusionpen_infer.py", "evaluate_option_b.py", "setup_glyphs.py", "dsa_diagram_renderer.py",
         "download_weights.py", "generate_specimen_pdf.py",
         "requirements.txt", "requirements_option_a.txt", "LICENSE",
     ]

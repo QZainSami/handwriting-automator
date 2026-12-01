@@ -596,12 +596,20 @@ class CollectHandwritingView(SmoothScrollPage):
         ft_btns.setSpacing(8)
         b_ft = AnimatedButton("Start DiffusionPen Training", "orange")
         b_ft.clicked.connect(self._run_finetune)
+        b_eval = AnimatedButton("Evaluate Model Quality...", "secondary")
+        b_eval.clicked.connect(self._open_eval_dialog)
         b_dl = AnimatedButton("Open Settings", "secondary")
         b_dl.clicked.connect(lambda: self.app.show_view("settings"))
         ft_btns.addWidget(b_ft)
+        ft_btns.addWidget(b_eval)
         ft_btns.addWidget(b_dl)
         ft_btns.addStretch(1)
         fl.addLayout(ft_btns)
+
+        self.optb_eval_lbl = QLabel("Model Quality: Not benchmarked yet — click 'Evaluate Model Quality...' after training.")
+        self.optb_eval_lbl.setObjectName("MutedText")
+        self.optb_eval_lbl.setWordWrap(True)
+        fl.addWidget(self.optb_eval_lbl)
         b_row.addWidget(ft_box, 1)
 
         ob_l.addLayout(b_row)
@@ -878,6 +886,12 @@ class CollectHandwritingView(SmoothScrollPage):
 
         self.app.run_background_task("Option B: Prepare Word Dataset", lambda log: self.backend.run_script("1_prepare_dataset.py", args, log), lambda _rc: self.app.refresh_all_views())
 
+    def _open_eval_dialog(self):
+        from gui.views_eval import OptionBEvalDialog
+        save_name = self.ft_save_e.text().strip() or "finetuned_diffusionpen"
+        dlg = OptionBEvalDialog(self.backend, self.app, save_name=save_name, parent=self)
+        dlg.exec()
+
     def _run_finetune(self):
         env = self.backend.probe_environment()
         if not env.option_b_ready:
@@ -977,3 +991,13 @@ class CollectHandwritingView(SmoothScrollPage):
             )
         else:
             self.optb_notice.setText("Option B packages or weights aren't fully installed yet. Open Settings to download Option B.")
+
+        ev = self.backend.read_option_b_eval()
+        if ev:
+            sim_s = f"{float(ev['style_similarity_pct']):.1f}%" if ev.get("style_similarity_pct") is not None else "N/A"
+            self.optb_eval_lbl.setText(
+                f"Latest Benchmark ({ev.get('evaluated_at', '')}): {ev.get('grade', '')}  |  "
+                f"OCR Readability: {float(ev.get('ocr_char_accuracy_pct', 0.0)):.1f}%  |  Style Match: {sim_s}"
+            )
+        else:
+            self.optb_eval_lbl.setText("Model Quality: Not benchmarked yet — click 'Evaluate Model Quality...' after training.")

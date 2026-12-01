@@ -451,13 +451,54 @@ class Diffusion:
 
 
 
+def compute_val_mse(diffusion, eval_model, vae, test_loader, style_extractor, noise_scheduler, tokenizer, mse_loss, args):
+    """Evaluate held-out noise-prediction MSE on test_loader using deterministic seeded noise."""
+    if test_loader is None or len(test_loader) == 0:
+        return None
+    eval_model.eval()
+    val_meter = AvgMeter("ValMSE")
+    gen = torch.Generator(device=args.device).manual_seed(1234) if "cuda" in str(args.device) else torch.Generator().manual_seed(1234)
+    with torch.no_grad():
+        for data in test_loader:
+            images = data[0].to(args.device)
+            transcr = data[1]
+            s_id = data[2].to(args.device)
+            style_images = data[3].to(args.device)
+
+            if args.model_name == 'wordstylist' or tokenizer is None:
+                continue
+            text_features = tokenizer(transcr, padding="max_length", truncation=True, return_tensors="pt", max_length=40).to(args.device)
+            style_features = style_extractor(style_images.reshape(-1, 3, 64, 256)) if style_extractor is not None else None
+            if args.latent and vae is not None:
+                images = vae.module.encode(images.to(torch.float32)).latent_dist.mean * 0.18215
+
+            noise = torch.randn(images.shape, generator=gen, device=images.device)
+            timesteps = torch.randint(0, diffusion.noise_steps, (images.shape[0],), generator=gen, device=images.device).long()
+            noisy_images = noise_scheduler.add_noise(images, noise, timesteps)
+            pred_noise = eval_model(noisy_images, timesteps=timesteps, context=text_features, y=s_id, style_extractor=style_features)
+            loss = mse_loss(noise, pred_noise)
+            val_meter.update(float(loss.item()), images.size(0))
+    return float(val_meter.avg) if val_meter.count > 0 else None
+
+
 def train(diffusion, model, ema, ema_model, vae, optimizer, mse_loss, loader, test_loader, num_classes, style_extractor, vocab_size, noise_scheduler, transforms, args, tokenizer=None, text_encoder=None, lr_scheduler=None):
     model.train()
     loss_meter = AvgMeter()
+    metrics_file = os.path.join(args.save_path, "training_metrics.json")
+    metrics_hist = []
+    if os.path.exists(metrics_file):
+        try:
+            with open(metrics_file, "r", encoding="utf-8") as mf:
+                old = json.load(mf)
+                if isinstance(old, dict) and isinstance(old.get("diffusion_epochs"), list):
+                    metrics_hist = list(old["diffusion_epochs"])
+        except Exception:
+            metrics_hist = []
     print('Training started....')
-    
+
     for epoch in range(args.epochs):
         print('Epoch:', epoch)
+        epoch_meter = AvgMeter()
         pbar = tqdm(loader)
         style_feat = []
         for i, data in enumerate(pbar):
@@ -524,29 +565,51 @@ def train(diffusion, model, ema, ema_model, vae, optimizer, mse_loss, loader, te
 
             count = images.size(0)
             loss_meter.update(loss.item(), count)
-            pbar.set_postfix(MSE=loss_meter.avg)
-            
+            epoch_meter.update(loss.item(), count)
+            pbar.set_postfix(MSE=epoch_meter.avg)
+
             if lr_scheduler is not None:
                 lr_scheduler.step()
-    
-        if epoch % 10 == 0:
+
+        train_mse = float(epoch_meter.avg)
+        is_eval_epoch = (epoch % 10 == 0) or (epoch == args.epochs - 1)
+        val_mse = None
+        ema_img_rel = None
+
+        if is_eval_epoch:
             eval_n = min(16, len(test_loader.dataset) if hasattr(test_loader, 'dataset') else 16)
             labels = torch.zeros(eval_n, dtype=torch.long, device=args.device)
             n = len(labels)
+            val_mse = compute_val_mse(diffusion, ema_model, vae, test_loader, style_extractor, noise_scheduler, tokenizer, mse_loss, args)
             try:
                 ema_sampled_images = diffusion.sampling_loader(ema_model, test_loader, vae, n=n, x_text=None, labels=labels, args=args, style_extractor=style_extractor, noise_scheduler=noise_scheduler, transform=transforms, character_classes=None, tokenizer=tokenizer, text_encoder=text_encoder)
-                epoch_n = epoch 
-                sampled_ema = save_images(ema_sampled_images, os.path.join(args.save_path, 'images', f"{epoch_n}_ema.jpg"), args)
+                epoch_n = epoch
+                ema_img_rel = os.path.join('images', f"{epoch_n}_ema.jpg")
+                sampled_ema = save_images(ema_sampled_images, os.path.join(args.save_path, ema_img_rel), args)
             except Exception as e:
                 print(f"[Epoch {epoch} sample notice]: {e}")
-        
+
             if args.wandb_log==True:
                 wandb_sampled_ema= wandb.Image(sampled_ema, caption=f"{x_text}_{epoch}")
                 wandb.log({f"Sampled images": wandb_sampled_ema})
-            
+
             torch.save(model.state_dict(), os.path.join(args.save_path,"models", "ckpt.pt"))
             torch.save(ema_model.state_dict(), os.path.join(args.save_path,"models", "ema_ckpt.pt"))
-            torch.save(optimizer.state_dict(), os.path.join(args.save_path,"models", "optim.pt"))   
+            torch.save(optimizer.state_dict(), os.path.join(args.save_path,"models", "optim.pt"))
+            print(f"[Eval Epoch {epoch + 1}/{args.epochs}] Train MSE: {train_mse:.5f}" + (f" | Val MSE: {val_mse:.5f}" if val_mse is not None else ""))
+
+        rec = {"epoch": int(epoch), "train_mse": round(train_mse, 6)}
+        if val_mse is not None:
+            rec["val_mse"] = round(val_mse, 6)
+        if ema_img_rel:
+            rec["ema_image"] = ema_img_rel.replace("\\", "/")
+        metrics_hist = [m for m in metrics_hist if m.get("epoch") != int(epoch)]
+        metrics_hist.append(rec)
+        try:
+            with open(metrics_file, "w", encoding="utf-8") as mf:
+                json.dump({"dataset": args.dataset, "epochs_target": int(args.epochs), "diffusion_epochs": metrics_hist}, mf, indent=2)
+        except Exception:
+            pass
 
 
 def main():

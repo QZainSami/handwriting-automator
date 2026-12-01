@@ -1026,20 +1026,34 @@ def val_epoch_mixed(val_loader, model, criterion_triplet, criterion_classificati
 
 def train_mixed(model, train_loader, val_loader, criterion_triplet, criterion_classification, optimizer, scheduler, device, args):
     best_loss = float('inf')
+    style_hist = []
+    metrics_p = os.path.join(args.save_path, "style_metrics.json")
     for epoch_i in range(args.epochs):
         model.train()
         train_loss = train_epoch_mixed(train_loader, model, criterion_triplet, criterion_classification, optimizer, device, args)
         print("Epoch: {}/{}".format(epoch_i+1, args.epochs))
-        
+
         model.eval()
         with torch.no_grad():
             val_loss = val_epoch_mixed(val_loader, model, criterion_triplet, criterion_classification, optimizer, device, args)
-        
+
         if val_loss < best_loss:
-            best_loss =val_loss
+            best_loss = val_loss
             torch.save(model.state_dict(), f'{args.save_path}/mixed_{args.dataset}_{args.model}.pth')
             print("Saved Best Model!")
-        
+
+        style_hist.append({
+            "epoch": int(epoch_i),
+            "train_loss": round(float(train_loss), 6),
+            "val_loss": round(float(val_loss), 6),
+            "best_val_loss": round(float(best_loss), 6),
+        })
+        try:
+            with open(metrics_p, "w", encoding="utf-8") as mf:
+                json.dump({"dataset": args.dataset, "epochs_target": int(args.epochs), "style_epochs": style_hist}, mf, indent=2)
+        except Exception:
+            pass
+
         scheduler.step(val_loss)
         
         

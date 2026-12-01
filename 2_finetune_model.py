@@ -216,6 +216,7 @@ def main():
 
     print("\n" + "=" * 65)
     print(" Fine-Tuning Pipeline Complete!")
+    print(" Evaluate quality via `python evaluate_option_b.py` or Step 1 -> Evaluate Model Quality.")
     print(" You can now run 3_render_on_template.py to write out any PDF.")
     print("=" * 65 + "\n")
 
