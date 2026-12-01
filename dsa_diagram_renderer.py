@@ -609,6 +609,69 @@ def render_1d_array(
     return render_table(headers, rows, engine=engine, col_widths=col_widths, row_height=box_size, font_cap_h=font_cap_h, ink_rgb=ink_rgb)
 
 
+def render_figure_as_pen_ink(
+    spec: Any,
+    ink_rgb: Tuple[int, int, int] = BLUE_INK_RGB,
+    max_width: int = 2400,
+) -> Optional[Image.Image]:
+    """
+    Converts an embedded PDF/document graph, flowchart, or diagram crop into transparent
+    ballpoint pen-colored ink so it composites naturally onto lined notebook paper.
+    """
+    if isinstance(spec, (str, Path)):
+        p = Path(spec)
+        if not p.exists():
+            return None
+        pil_img = Image.open(p).convert("RGB")
+    elif isinstance(spec, Image.Image):
+        pil_img = spec.convert("RGB")
+    else:
+        return None
+
+    arr = np.array(pil_img)
+    gray = cv2.cvtColor(arr, cv2.COLOR_RGB2GRAY).astype(np.float32)
+    h, w = gray.shape[:2]
+    if h < 12 or w < 12:
+        return None
+
+    sig = max(14.0, min(h, w) * 0.16)
+    bg = cv2.GaussianBlur(gray, (0, 0), sigmaX=sig, sigmaY=sig)
+    bg = np.maximum(bg, 45.0)
+    norm = np.clip((gray / bg) * 252.0, 0, 255)
+    paper = float(np.percentile(norm, 94))
+    diff = np.maximum(0.0, paper - norm)
+
+    alpha = np.clip((diff - 22.0) / 64.0 * 255.0, 0, 255).astype(np.uint8)
+    alpha[alpha < 20] = 0
+
+    ink_count = int(np.count_nonzero(alpha > 25))
+    ratio = ink_count / float(h * w)
+    if ink_count < 30 or ratio > 0.65:
+        return None
+
+    coords = cv2.findNonZero((alpha > 20).astype(np.uint8))
+    if coords is None:
+        return None
+    bx, by, bw, bh = cv2.boundingRect(coords)
+    x1, y1 = max(0, bx - 4), max(0, by - 4)
+    x2, y2 = min(w, bx + bw + 4), min(h, by + bh + 4)
+
+    sub_a = alpha[y1:y2, x1:x2]
+    sub_n = norm[y1:y2, x1:x2]
+    rel = np.clip((sub_n + 24.0) / 145.0, 0.55, 1.15)
+    rgba = np.zeros((y2 - y1, x2 - x1, 4), dtype=np.uint8)
+    for c in range(3):
+        rgba[:, :, c] = np.clip(ink_rgb[c] * rel, 0, 255).astype(np.uint8)
+    rgba[:, :, 3] = sub_a
+
+    out = Image.fromarray(rgba, mode="RGBA")
+    target_w = min(max_width, max(out.width, min(int(max_width * 0.72), int(out.width * 1.45))))
+    if target_w != out.width and out.width > 0:
+        nh = max(16, int(round(out.height * (target_w / float(out.width)))))
+        out = out.resize((target_w, nh), Image.LANCZOS)
+    return out
+
+
 def render_diagram_from_spec(
     kind: str,
     spec: Any,
@@ -619,7 +682,7 @@ def render_diagram_from_spec(
     pen_color: str = "original"
 ) -> Optional[Image.Image]:
     """
-    Parses and renders a graph, tree, table, or 1D array directly at notebook
+    Parses and renders a graph, tree, table, 1D array, or embedded figure cutout directly at notebook
     resolution, scaling proportionally if wider than max_width.
     """
     import ast
@@ -630,8 +693,14 @@ def render_diagram_from_spec(
     ink = parse_pen_color(pen_color) if pen_color and pen_color != "original" else getattr(engine, "active_ink_rgb", BLUE_INK_RGB)
     img = None
 
+    if kind_l in ("sketch", "sketch_crop", "figure"):
+        return render_figure_as_pen_ink(spec, ink_rgb=ink, max_width=max_width)
+
     if kind_l == "tree":
-        data = ast.literal_eval(spec) if isinstance(spec, str) else spec
+        try:
+            data = ast.literal_eval(spec) if isinstance(spec, str) else spec
+        except Exception:
+            return None
         node_r = max(42.0, cap_h * 1.15)
         lvl_h = max(115.0, line_spacing * 1.50)
         img = render_binary_tree(data, engine=engine, node_radius=node_r, level_h=lvl_h, font_cap_h=cap_h, ink_rgb=ink)
@@ -643,21 +712,23 @@ def render_diagram_from_spec(
             directed = bool(spec.get("directed", True))
         else:
             raw = str(spec)
-            directed = ("->" in raw)
+            directed = ("->" in raw or "=>" in raw)
             edges = []
             node_set = []
             for part in re.split(r"[,;\n]+", raw):
                 part = part.strip()
                 if not part:
                     continue
-                m = re.match(r"([A-Za-z0-9_]+)\s*(->|--)\s*([A-Za-z0-9_]+)(?:\s*\(\s*([^)]+)\s*\))?", part)
+                m = re.match(r"([A-Za-z0-9_]+)\s*(?:->|-->|=>|--)\s*([A-Za-z0-9_]+)(?:\s*(?:\(\s*([^)]+)\s*\)|:\s*([A-Za-z0-9_.+-]+)))?", part)
                 if m:
-                    u, op, v, w = m.group(1), m.group(2), m.group(3), m.group(4)
+                    u, v, w = m.group(1), m.group(2), (m.group(3) or m.group(4))
                     if u not in node_set:
                         node_set.append(u)
                     if v not in node_set:
                         node_set.append(v)
                     edges.append((u, v, w))
+            if not edges:
+                return None
             nodes = node_set
         node_r = max(42.0, cap_h * 1.15)
         g_w = max(650, min(max_width, int(line_spacing * 7.5)))
@@ -688,14 +759,17 @@ def render_diagram_from_spec(
                            pad_x=max(30, cap_h // 2), pad_y=max(24, cap_h // 3), ink_rgb=ink)
 
     elif kind_l == "array":
-        if isinstance(spec, str):
-            s = spec.strip()
-            if s.startswith("["):
-                elems = ast.literal_eval(s)
+        try:
+            if isinstance(spec, str):
+                s = spec.strip()
+                if s.startswith("["):
+                    elems = ast.literal_eval(s)
+                else:
+                    elems = [x.strip() for x in s.split(",") if x.strip()]
             else:
-                elems = [x.strip() for x in s.split(",") if x.strip()]
-        else:
-            elems = list(spec)
+                elems = list(spec)
+        except Exception:
+            return None
         box_sz = max(66, int(line_spacing * 0.90))
         img = render_1d_array(elems, engine=engine, box_size=box_sz, font_cap_h=cap_h, ink_rgb=ink)
 

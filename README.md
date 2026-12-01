@@ -28,7 +28,7 @@
 - **Live 1-Line Preview Strip, Fine-Tuning Sliders & Batch Queue**: Preview size, word spacing, ink darkness, slant tilt, dual pens, or **Scanner Clean White-Paper PDF Mode** instantly on your blank paper before batch-converting multiple docs.
 - **Both Option A (Personal Glyphs) & Option B (DiffusionPen AI) Wired End-to-End**: Choose Option A for fast razor-sharp CPU pages, or wire trained Option B DiffusionPen checkpoints seamlessly into Step 3 rendering once trained.
 - **Multiple Left / Right Templates & Page Ordering**: Upload multiple different Left and Right notebook photos without overwriting, then either loop **Right → Left → Right → Left** automatically, **Left → Right**, or arrange an exact custom template sequence.
-- **Graphs, Tables, Trees & Arrays**: Converts Word (`.docx`) tables, Markdown pipe tables, and inline tags (`[GRAPH: ...]`, `[TABLE]`, `[TREE: ...]`, `[ARRAY: ...]`) into pen-drawn diagrams composited naturally onto your paper.
+- **Unified Render Studio + Smart PDF Graph, Tree & Table Recognition**: No separate diagram tab needed—drop any `.pdf`, `.docx`, `.txt`, or `.md` into **Render Studio**, pick **`Auto-Detect`**, **`Has Graphs / Tables`**, or **`Text Only`** (`--diagram_mode`), and the app automatically recognizes PDF tables (`find_tables()`), Word tables, Markdown tables, graph edge lists (`A -> B (4)`), nested trees, and embedded PDF figures—drawing them in matching pen ink, or launching the built-in **Diagram & Table Builder** dialog from Render Studio.
 - **Optional AI API Helper (Gemini / OpenAI / Ollama)**: Plug in your own API key in **Settings** to tidy messy notes into structured notebook formatting or convert whiteboard/table photos straight into `[GRAPH]` / `[TABLE]` specs. Works **100% offline** when omitted.
 - **Disk Usage Inspector & Clean Single-Engine UI**: Track exact disk space used by **Option A**, **Option B**, and **Templates/Outputs**, and keep whichever option you aren't using hidden everywhere until you choose to install it in Settings.
 - **Private by Design**: Personal glyphs, handwriting photos, templates, input docs, API keys, and outputs are ignored in `.gitignore`.
@@ -181,6 +181,7 @@ python 3_render_on_template.py \
 | `--heading_pen_color` | `""` *(unified)* | Optional separate heading ink color preset or `#RRGGBB` hex. |
 | `--engine` | `glyph` | Word synthesis engine: `glyph` (Option A), `diffusion` (Option B DiffusionPen), or `auto`. |
 | `--cap_scale` / `--word_spacing_scale` / `--ink_opacity` / `--slant_offset` | `1.0` / `0.0` | Fine-tune letter height, word gap, ink opacity, and slant angle (`deg`). |
+| `--diagram_mode` | `auto` | Graphs/Trees/Tables mode: `auto` (detect if present), `force` (deep scan PDF/figures/columns), or `off` (text only). |
 | `--scanner_mode` | `False` | Flat white scanned-PDF mode normalizing uneven shadows cleanly. |
 | `--page_sequence` | `auto_rl` | `auto_rl` (`Right→Left`), `auto_lr` (`Left→Right`), or comma-separated template filenames. |
 | `--r_style` | `mix` | Glyph variation selector (`mix`, `print`, `hook`, or `cursive`). |

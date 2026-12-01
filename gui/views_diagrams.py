@@ -49,10 +49,11 @@ class DsaDiagramStudioView(SmoothScrollPage):
 
     _sig_img_parsed = Signal(bool, str)
 
-    def __init__(self, backend: AppBackend, app_ctrl, parent=None):
+    def __init__(self, backend: AppBackend, app_ctrl, embedded: bool = False, parent=None):
         super().__init__(parent)
         self.backend = backend
         self.app = app_ctrl
+        self._embedded = embedded
         self._kind = "tree"
         self._sig_img_parsed.connect(self._on_img_parsed)
         self._build_ui()
@@ -61,22 +62,25 @@ class DsaDiagramStudioView(SmoothScrollPage):
         lay = self.page_layout
 
         # Clean Reference Header
-        hdr = QHBoxLayout()
-        h_left = QVBoxLayout()
-        h_left.setSpacing(2)
-        t = QLabel("Graphs & Tables Studio")
-        t.setObjectName("PageTitle")
-        sub = QLabel("Render weighted Graphs, Tables, Binary Trees & 1D Arrays using your handwriting glyphs and ink colors.")
-        sub.setObjectName("MutedText")
-        sub.setWordWrap(True)
-        h_left.addWidget(t)
-        h_left.addWidget(sub)
-        hdr.addLayout(h_left, 1)
+        if not self._embedded:
+            hdr = QHBoxLayout()
+            h_left = QVBoxLayout()
+            h_left.setSpacing(2)
+            t = QLabel("Graphs & Tables Studio")
+            t.setObjectName("PageTitle")
+            sub = QLabel("Render weighted Graphs, Tables, Binary Trees & 1D Arrays using your handwriting glyphs and ink colors.")
+            sub.setObjectName("MutedText")
+            sub.setWordWrap(True)
+            h_left.addWidget(t)
+            h_left.addWidget(sub)
+            hdr.addLayout(h_left, 1)
 
-        b_spec = AnimatedButton("Visual Copy Guide PDF", "secondary")
-        b_spec.clicked.connect(self._gen_specimen_pdf)
-        hdr.addWidget(b_spec)
-        lay.addLayout(hdr)
+            b_spec = AnimatedButton("Visual Copy Guide PDF", "secondary")
+            b_spec.clicked.connect(self._gen_specimen_pdf)
+            hdr.addWidget(b_spec)
+            lay.addLayout(hdr)
+        else:
+            self.page_layout.setContentsMargins(14, 10, 14, 12)
 
         split = QHBoxLayout()
         split.setSpacing(14)
@@ -110,7 +114,7 @@ class DsaDiagramStudioView(SmoothScrollPage):
         card.body_layout.addLayout(sl_row)
 
         self.spec_edit = QPlainTextEdit(DEFAULT_SPECS["tree"])
-        self.spec_edit.setFixedHeight(155)
+        self.spec_edit.setFixedHeight(92 if self._embedded else 155)
         self.spec_edit.setStyleSheet(f"font-family: '{MONO_FONT}', monospace; font-size: 9.2pt;")
         card.body_layout.addWidget(self.spec_edit)
 

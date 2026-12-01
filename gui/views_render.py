@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
 from gui.api_helper import DEFAULT_MODELS, format_text_for_notebook
 from gui.backend import AppBackend, EnvStatus
 from gui.theme import MONO_FONT, Palette
+from gui.views_diagrams import DsaDiagramStudioView
 from gui.widgets import (
     AnimatedButton,
     AnimatedToggle,
@@ -164,6 +165,33 @@ class NoteComposerDialog(QDialog):
         self.accept()
 
 
+class DiagramBuilderDialog(QDialog):
+    """Unified Graphs, Trees, Tables & Arrays builder/previewer accessible directly inside Render Studio."""
+
+    def __init__(self, backend: AppBackend, app_ctrl, parent=None):
+        super().__init__(parent)
+        self.backend = backend
+        self.setWindowTitle("Graphs, Trees, Tables & Arrays Builder")
+        self.resize(980, 680)
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(10, 10, 10, 10)
+        lay.setSpacing(8)
+        self.studio = DsaDiagramStudioView(backend, app_ctrl, embedded=True, parent=self)
+        self.studio.refresh_status(self.backend.probe_environment())
+        lay.addWidget(self.studio, 1)
+
+        bot = QHBoxLayout()
+        tip = QLabel("Tip: Render Studio automatically recognizes PDF tables, edge graphs & trees in your document; use this tool for manual previews or Photo -> Diagram AI extraction.")
+        tip.setObjectName("MutedText")
+        tip.setWordWrap(True)
+        bot.addWidget(tip, 1)
+        b_cls = AnimatedButton("Close", "secondary")
+        b_cls.clicked.connect(self.accept)
+        bot.addWidget(b_cls)
+        lay.addLayout(bot)
+
+
 class RenderStudioView(SmoothScrollPage):
     """Assignment rendering view with dual-pen ink swatches, fine-tuning sliders, live strip preview & batch queue."""
 
@@ -177,8 +205,10 @@ class RenderStudioView(SmoothScrollPage):
         self._rendered_pages: list[Path] = []
         self._page_idx = 0
         self._last_output_pdf: Path | None = None
+        self._diagram_dialog: DiagramBuilderDialog | None = None
         self._heading_pen_mode = str(cfg.get("last_heading_pen_mode", "same"))
         self._engine_mode = str(cfg.get("last_engine", "glyph"))
+        self._diagram_mode = str(cfg.get("last_diagram_mode", "auto"))
         self._strip_busy = False
         self._strip_pending = False
         self._strip_timer = QTimer(self)
@@ -208,8 +238,8 @@ class RenderStudioView(SmoothScrollPage):
         b_note = AnimatedButton("Quick Note / AI Format", "secondary")
         b_note.clicked.connect(self._open_note_composer)
         hdr.addWidget(b_note)
-        b_diag = AnimatedButton("Graphs & Tables ->", "primary")
-        b_diag.clicked.connect(lambda: self.app.show_view("diagrams"))
+        b_diag = AnimatedButton("Diagram & Table Builder...", "secondary")
+        b_diag.clicked.connect(self.open_diagram_builder)
         hdr.addWidget(b_diag)
         lay.addLayout(hdr)
 
@@ -240,6 +270,22 @@ class RenderStudioView(SmoothScrollPage):
         pick_row.addWidget(b_br)
         pick_row.addWidget(b_in_dir)
         self.doc_card.body_layout.addLayout(pick_row)
+
+        # Document Graphs, Trees & Tables Selector (Auto / Force / Skip) directly alongside the document picker
+        diag_lbl = QLabel("Document Graphs, Trees & Tables:")
+        diag_lbl.setObjectName("AccentHeading")
+        self.doc_card.body_layout.addWidget(diag_lbl)
+        self.diagram_mode_pills = SegmentedPills(
+            [
+                ("auto", "Auto-Detect"),
+                ("force", "Has Graphs / Tables"),
+                ("off", "Text Only"),
+            ],
+            initial=self._diagram_mode,
+        )
+        self.diagram_mode_pills.selectionChanged.connect(lambda m: setattr(self, "_diagram_mode", m))
+        self.doc_card.body_layout.addWidget(self.diagram_mode_pills)
+
         left_w.addWidget(self.doc_card)
         enable_file_drop(self.doc_card, (".docx", ".pdf", ".txt", ".md"), self._on_docs_dropped)
 
@@ -616,6 +662,15 @@ class RenderStudioView(SmoothScrollPage):
             self.app.refresh_all_views()
             self._select_doc_in_combo(dlg.saved_path)
 
+    def open_diagram_builder(self, show_modal: bool = True):
+        if self._diagram_dialog is None:
+            self._diagram_dialog = DiagramBuilderDialog(self.backend, self.app, parent=self)
+        else:
+            self._diagram_dialog.studio.refresh_status(self.backend.probe_environment())
+        if show_modal:
+            self._diagram_dialog.exec()
+        return self._diagram_dialog
+
     def _build_page_sequence_arg(self) -> str:
         mode = self.backend.config.get("template_sequence_mode", "auto_rl")
         order = self.backend.config.get("custom_template_order", [])
@@ -661,6 +716,7 @@ class RenderStudioView(SmoothScrollPage):
             "--r_style", r_style_val,
             "--pen_color", pen_color,
             "--engine", eng_mode,
+            "--diagram_mode", self._diagram_mode,
             "--cap_scale", f"{cap_sc:.2f}",
             "--word_spacing_scale", f"{sp_sc:.2f}",
             "--ink_opacity", f"{ink_op:.2f}",
@@ -703,6 +759,7 @@ class RenderStudioView(SmoothScrollPage):
             "last_heading_pen_mode": self._heading_pen_mode,
             "last_heading_pen_color": self.heading_pen_picker.color(),
             "last_engine": eng_mode,
+            "last_diagram_mode": self._diagram_mode,
             "last_cap_scale": cap_sc,
             "last_spacing_scale": sp_sc,
             "last_ink_opacity": ink_op,
@@ -824,6 +881,8 @@ class RenderStudioView(SmoothScrollPage):
 
     def refresh_status(self, env: EnvStatus):
         self.engine_box.setVisible(bool(env.option_b_ready and env.show_option_b))
+        if self._diagram_dialog is not None:
+            self._diagram_dialog.studio.refresh_status(env)
         mode = self.backend.config.get("template_sequence_mode", "auto_rl")
         order = self.backend.config.get("custom_template_order", [])
         if mode == "custom" and order:

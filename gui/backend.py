@@ -298,6 +298,7 @@ class AppBackend:
             "last_ink_opacity": 1.0,
             "last_slant_offset": 0.0,
             "last_scanner_mode": False,
+            "last_diagram_mode": "auto",
             "last_date": "",
             "last_clean_printed_date": False,
             "last_page_numbers": False,

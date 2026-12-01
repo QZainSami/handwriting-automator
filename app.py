@@ -24,7 +24,6 @@ from PySide6.QtWidgets import (
 from gui.backend import AppBackend
 from gui.theme import MONO_FONT, Palette, UI_FONT, apply_app_theme, apply_dark_titlebar
 from gui.views_collect import CollectHandwritingView
-from gui.views_diagrams import DsaDiagramStudioView
 from gui.views_render import RenderStudioView
 from gui.views_setup import SettingsView, WelcomeSetupView
 from gui.views_templates import BlankTemplatesView
@@ -56,13 +55,12 @@ class HandwritingAutomatorWindow(QMainWindow):
         self._task_running = False
         self._log_visible = False
         self._sidebar_visible = True
-        self._view_keys: list[str] = ["setup", "collect", "templates", "render", "diagrams", "settings"]
+        self._view_keys: list[str] = ["setup", "collect", "templates", "render", "settings"]
         self._view_titles = {
             "setup": "Dashboard & Engine Setup",
             "collect": "Handwriting & Custom Variations",
             "templates": "Blank Templates & Page Order",
             "render": "Render Studio",
-            "diagrams": "Graphs & Tables Studio",
             "settings": "Settings, Themes & Disk Usage",
         }
         self._views: dict[str, QWidget] = {}
@@ -216,7 +214,6 @@ class HandwritingAutomatorWindow(QMainWindow):
             ("collect", "Handwriting & PDFs", "", "pen"),
             ("templates", "Blank Templates", "", "layers"),
             ("render", "Render Studio", "", "file"),
-            ("diagrams", "Graphs & Tables", "", "diagram"),
             ("settings", "Settings", "", "settings"),
         ]
         self.nav_rail = SlidingNavRail(nav_items, sidebar_inner)
@@ -294,7 +291,6 @@ class HandwritingAutomatorWindow(QMainWindow):
             "collect": CollectHandwritingView(self.backend, self),
             "templates": BlankTemplatesView(self.backend, self),
             "render": RenderStudioView(self.backend, self),
-            "diagrams": DsaDiagramStudioView(self.backend, self),
             "settings": SettingsView(self.backend, self),
         }
         for key in self._view_keys:
@@ -400,6 +396,12 @@ class HandwritingAutomatorWindow(QMainWindow):
         self.set_sidebar_open(not self._sidebar_visible, animate=True)
 
     def show_view(self, key: str, animate: bool = True):
+        if key == "diagrams":
+            self.show_view("render", animate=animate)
+            rv = self._views.get("render")
+            if rv is not None and hasattr(rv, "open_diagram_builder"):
+                rv.open_diagram_builder()
+            return
         if key not in self._views:
             return
         idx = self._view_keys.index(key)
@@ -454,7 +456,6 @@ class HandwritingAutomatorWindow(QMainWindow):
         self.nav_rail.set_dot("collect", Palette.GREEN if (env.total_glyphs >= 50 or env.processed_words_count > 0) else Palette.ORANGE)
         self.nav_rail.set_dot("templates", Palette.GREEN if env.templates_count > 0 else Palette.CYAN)
         self.nav_rail.set_dot("render", Palette.GREEN if env.output_pdfs_count > 0 else Palette.COMMENT)
-        self.nav_rail.set_dot("diagrams", Palette.ACCENT)
         self.nav_rail.set_dot("settings", Palette.MUTED_TEXT)
 
     def append_log(self, line: str):
