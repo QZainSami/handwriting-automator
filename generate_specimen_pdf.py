@@ -7,10 +7,17 @@ containing all the text, trees, graphs, tables, and calibration elements
 they need to copy by hand onto their notebook.
 """
 
+import os
+from pathlib import Path
+
+_SCRIPT_BASE = Path(os.environ.get("HANDWRITING_WORKSPACE") or Path(__file__).resolve().parent).resolve()
+_MPL_CACHE = _SCRIPT_BASE / ".cache" / "matplotlib"
+_MPL_CACHE.mkdir(parents=True, exist_ok=True)
+os.environ.setdefault("MPLCONFIGDIR", str(_MPL_CACHE))
+
 import matplotlib.pyplot as plt
 from matplotlib.backends.backend_pdf import PdfPages
 import matplotlib.patches as patches
-from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 OUTPUT_PDF = SCRIPT_DIR / "output_pages" / "Handwriting_Visual_Guide.pdf"

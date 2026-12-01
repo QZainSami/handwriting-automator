@@ -11,8 +11,14 @@ Generates a 2-page printable A4 PDF:
 """
 
 import argparse
+import os
 import shutil
 from pathlib import Path
+
+_SCRIPT_BASE = Path(os.environ.get("HANDWRITING_WORKSPACE") or Path(__file__).resolve().parent).resolve()
+_MPL_CACHE = _SCRIPT_BASE / ".cache" / "matplotlib"
+_MPL_CACHE.mkdir(parents=True, exist_ok=True)
+os.environ.setdefault("MPLCONFIGDIR", str(_MPL_CACHE))
 
 import cv2
 import matplotlib.patches as patches

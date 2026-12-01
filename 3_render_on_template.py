@@ -42,10 +42,17 @@ TEMPLATES_DIR = SCRIPT_DIR / "data" / "blank_templates"
 INPUT_DIR = SCRIPT_DIR / "input_pdfs"
 OUTPUT_DIR = SCRIPT_DIR / "output_pages"
 
-# Configure cache directories
-CACHE_DIR = SCRIPT_DIR / ".cache"
-os.environ.setdefault("USERPROFILE", str(CACHE_DIR))
-os.environ.setdefault("HOME", str(CACHE_DIR))
+# Configure self-contained cache directories (never touch OS C: user profile caches)
+CACHE_DIR = Path(os.environ.get("HANDWRITING_WORKSPACE") or SCRIPT_DIR).resolve() / ".cache"
+(CACHE_DIR / "home").mkdir(parents=True, exist_ok=True)
+(CACHE_DIR / "matplotlib").mkdir(parents=True, exist_ok=True)
+os.environ.setdefault("USERPROFILE", str(CACHE_DIR / "home"))
+os.environ.setdefault("HOME", str(CACHE_DIR / "home"))
+os.environ.setdefault("HF_HOME", str(CACHE_DIR / "huggingface"))
+os.environ.setdefault("HUGGINGFACE_HUB_CACHE", str(CACHE_DIR / "huggingface" / "hub"))
+os.environ.setdefault("TORCH_HOME", str(CACHE_DIR / "torch"))
+os.environ.setdefault("TIMM_CACHE_DIR", str(CACHE_DIR / "timm"))
+os.environ.setdefault("MPLCONFIGDIR", str(CACHE_DIR / "matplotlib"))
 
 # Common cursive ligature pairs for natural stroke flow
 COMMON_LIGATURE_PAIRS = {

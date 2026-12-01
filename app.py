@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from gui.backend import AppBackend
+from gui.backend import AppBackend, apply_contained_env, resolve_workspace_root
 from gui.theme import MONO_FONT, Palette, UI_FONT, apply_app_theme, apply_dark_titlebar
 from gui.views_collect import CollectHandwritingView
 from gui.views_render import RenderStudioView
@@ -535,6 +535,16 @@ class HandwritingAutomatorWindow(QMainWindow):
         if on_done:
             on_done(rc)
 
+    def on_workspace_switched(self):
+        rv = self._views.get("render")
+        if rv is not None:
+            rv._rendered_pages = []
+            rv._last_output_pdf = None
+            if hasattr(rv, "strip_lbl"):
+                rv.strip_lbl.clear()
+        self.refresh_all_views()
+        self.backend.refresh_hardware_async(self.trigger_refresh_from_thread, with_disk=True)
+
     def _cancel_task(self):
         if self.backend.cancel_active_task():
             self.append_log("[Warning] Task cancellation requested by user.")
@@ -550,6 +560,7 @@ class HandwritingAutomatorWindow(QMainWindow):
 
 
 def main():
+    apply_contained_env(resolve_workspace_root())
     QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     app = QApplication(sys.argv)
     apply_app_theme(app, "dark")

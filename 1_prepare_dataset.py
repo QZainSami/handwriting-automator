@@ -23,23 +23,41 @@ import cv2
 from PIL import Image, ImageDraw, ImageFont
 from tqdm import tqdm
 
-# Configure cache directories
-SCRIPT_DIR = Path(__file__).resolve().parent
+# Configure strictly self-contained cache directories inside workspace (zero C-drive leakage)
+SCRIPT_DIR = Path(os.environ.get("HANDWRITING_WORKSPACE") or Path(__file__).resolve().parent).resolve()
 CACHE_DIR = SCRIPT_DIR / ".cache"
-CACHE_DIR.mkdir(parents=True, exist_ok=True)
+for _sub in (
+    CACHE_DIR / "huggingface" / "hub",
+    CACHE_DIR / "huggingface" / "datasets",
+    CACHE_DIR / "torch",
+    CACHE_DIR / "timm",
+    CACHE_DIR / "paddle",
+    CACHE_DIR / "paddlex",
+    CACHE_DIR / "matplotlib",
+    CACHE_DIR / "home",
+    CACHE_DIR / "tmp",
+):
+    _sub.mkdir(parents=True, exist_ok=True)
 os.environ["PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION"] = "python"
-
-# If Hugging Face cache exists in user home directory, reuse it before overriding HOME
-user_hf = Path.home() / ".cache" / "huggingface"
-if (user_hf / "hub" / "models--microsoft--trocr-large-handwritten").exists():
-    os.environ["HF_HOME"] = str(user_hf)
-else:
-    os.environ["HF_HOME"] = str(CACHE_DIR / "huggingface")
-
-os.environ["USERPROFILE"] = str(CACHE_DIR)
-os.environ["HOME"] = str(CACHE_DIR)
-os.environ["HOMEDRIVE"], os.environ["HOMEPATH"] = os.path.splitdrive(str(CACHE_DIR))
+os.environ["HF_HOME"] = str(CACHE_DIR / "huggingface")
+os.environ["HUGGINGFACE_HUB_CACHE"] = str(CACHE_DIR / "huggingface" / "hub")
+os.environ["HF_HUB_CACHE"] = str(CACHE_DIR / "huggingface" / "hub")
+os.environ["HF_DATASETS_CACHE"] = str(CACHE_DIR / "huggingface" / "datasets")
+os.environ["TORCH_HOME"] = str(CACHE_DIR / "torch")
+os.environ["TIMM_CACHE_DIR"] = str(CACHE_DIR / "timm")
 os.environ["PADDLE_HOME"] = str(CACHE_DIR / "paddle")
+os.environ["PADDLEX_HOME"] = str(CACHE_DIR / "paddlex")
+os.environ["MPLCONFIGDIR"] = str(CACHE_DIR / "matplotlib")
+os.environ["XDG_CACHE_HOME"] = str(CACHE_DIR / "xdg_cache")
+os.environ["USERPROFILE"] = str(CACHE_DIR / "home")
+os.environ["HOME"] = str(CACHE_DIR / "home")
+os.environ["TEMP"] = str(CACHE_DIR / "tmp")
+os.environ["TMP"] = str(CACHE_DIR / "tmp")
+if sys.platform == "win32":
+    _drv, _tail = os.path.splitdrive(str(CACHE_DIR / "home"))
+    if _drv:
+        os.environ["HOMEDRIVE"] = _drv
+        os.environ["HOMEPATH"] = _tail or "\\"
 
 import torch
 import fitz  # PyMuPDF for extracting pages from handwriting PDFs

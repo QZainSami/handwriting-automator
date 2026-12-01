@@ -397,9 +397,12 @@ def main():
         built_exe = DIST_DIR / "HandwritingAutomator.exe"
         root_exe = ROOT / "HandwritingAutomator.exe"
         if built_exe.exists():
-            shutil.copy2(built_exe, root_exe)
-            size_mb = root_exe.stat().st_size / (1024 * 1024)
-            print(f"[Success] Built fast standalone executable: {root_exe} ({size_mb:.2f} MB)")
+            try:
+                shutil.copy2(built_exe, root_exe)
+                size_mb = root_exe.stat().st_size / (1024 * 1024)
+                print(f"[Success] Built fast standalone executable: {root_exe} ({size_mb:.2f} MB)")
+            except PermissionError as exc:
+                print(f"[Warning] Built {built_exe}, but root {root_exe.name} is currently open/locked ({exc}). Close it and re-copy if needed.")
     else:
         if args.package_linux:
             package_linux_bundle(png_path)

@@ -1,8 +1,12 @@
 import os
 from pathlib import Path
-user_hf = Path("C:/Users/Sami-PC/.cache/huggingface")
-if (user_hf / "hub" / "models--google--canine-c").exists():
-    os.environ["HF_HOME"] = str(user_hf)
+_cache_dir = Path(os.environ.get("HANDWRITING_WORKSPACE") or Path(__file__).resolve().parent.parent).resolve() / ".cache"
+(_cache_dir / "huggingface" / "hub").mkdir(parents=True, exist_ok=True)
+(_cache_dir / "torch").mkdir(parents=True, exist_ok=True)
+os.environ.setdefault("HF_HOME", str(_cache_dir / "huggingface"))
+os.environ.setdefault("HUGGINGFACE_HUB_CACHE", str(_cache_dir / "huggingface" / "hub"))
+os.environ.setdefault("TORCH_HOME", str(_cache_dir / "torch"))
+os.environ.setdefault("TIMM_CACHE_DIR", str(_cache_dir / "timm"))
 
 import torch
 import torch.nn as nn

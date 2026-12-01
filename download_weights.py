@@ -1,10 +1,33 @@
 import os
 import sys
 from pathlib import Path
-from huggingface_hub import hf_hub_download, snapshot_download
 
-BASE_DIR = Path(__file__).resolve().parent
+BASE_DIR = Path(os.environ.get("HANDWRITING_WORKSPACE") or Path(__file__).resolve().parent).resolve()
 DIFFUSIONPEN_DIR = BASE_DIR / "DiffusionPen"
+CACHE_DIR = BASE_DIR / ".cache"
+
+# Force all HuggingFace, Torch & Timm downloads inside workspace/.cache (never C:\Users\...)
+for _sub in (
+    CACHE_DIR / "huggingface" / "hub",
+    CACHE_DIR / "torch",
+    CACHE_DIR / "timm",
+    CACHE_DIR / "home",
+    CACHE_DIR / "tmp",
+):
+    _sub.mkdir(parents=True, exist_ok=True)
+
+os.environ["HF_HOME"] = str(CACHE_DIR / "huggingface")
+os.environ["HUGGINGFACE_HUB_CACHE"] = str(CACHE_DIR / "huggingface" / "hub")
+os.environ["HF_HUB_CACHE"] = str(CACHE_DIR / "huggingface" / "hub")
+os.environ["TORCH_HOME"] = str(CACHE_DIR / "torch")
+os.environ["TIMM_CACHE_DIR"] = str(CACHE_DIR / "timm")
+os.environ["XDG_CACHE_HOME"] = str(CACHE_DIR / "xdg_cache")
+os.environ["USERPROFILE"] = str(CACHE_DIR / "home")
+os.environ["HOME"] = str(CACHE_DIR / "home")
+os.environ["TEMP"] = str(CACHE_DIR / "tmp")
+os.environ["TMP"] = str(CACHE_DIR / "tmp")
+
+from huggingface_hub import hf_hub_download, snapshot_download
 
 print(f"Base Directory: {BASE_DIR}")
 print(f"DiffusionPen Directory: {DIFFUSIONPEN_DIR}")

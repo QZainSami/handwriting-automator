@@ -7,12 +7,16 @@ Dashboard / Engine Setup Wizard & Settings Views (Dark, Dracula & Light theme aw
 import shutil
 import sys
 import threading
+from pathlib import Path
 
 from PySide6.QtCore import QUrl, Qt, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QPainter, QPen
 from PySide6.QtWidgets import (
     QButtonGroup,
+    QCheckBox,
     QComboBox,
+    QDialog,
+    QFileDialog,
     QFormLayout,
     QFrame,
     QGridLayout,
@@ -95,6 +99,155 @@ class _ThemeMiniCard(QFrame):
         super().mouseReleaseEvent(event)
 
 
+class TransferStorageDialog(QDialog):
+    """Modal wizard to relocate everything (.venv, weights, data & C: caches) cleanly to another folder/drive."""
+
+    def __init__(self, backend: AppBackend, app_ctrl, initial_dest: str = "", parent=None):
+        super().__init__(parent)
+        self.backend = backend
+        self.app = app_ctrl
+        self.setWindowTitle("Transfer Handwriting Automator Storage & C: Caches")
+        self.resize(690, 520)
+
+        c_info = self.backend.detect_c_drive_caches()
+        ws = self.backend.workspace
+        free_cur = self.backend.get_free_drive_bytes(ws)
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(18, 16, 18, 16)
+        lay.setSpacing(12)
+
+        hdr = QLabel("Move Workspace & Reclaim C: Drive Space")
+        hdr.setObjectName("PageTitle")
+        hdr.setStyleSheet("font-size: 14pt; background: transparent;")
+        lay.addWidget(hdr)
+
+        sub = QLabel(
+            "Choose a folder on another drive (e.g. D:\\HandwritingAutomator). "
+            "All Python packages (.venv), AI models, glyphs, blank templates, outputs, and caches will transfer and stay 100% inside that folder."
+        )
+        sub.setObjectName("MutedText")
+        sub.setWordWrap(True)
+        lay.addWidget(sub)
+
+        cur_box = QFrame()
+        cur_box.setObjectName("SubPanel")
+        c_l = QVBoxLayout(cur_box)
+        c_l.setContentsMargins(12, 10, 12, 10)
+        c_l.setSpacing(4)
+        c_l.addWidget(QLabel(f"Current Workspace : {ws}  ({format_bytes(free_cur)} free)"))
+
+        c_lines = []
+        if c_info["hf_bytes"] > 0:
+            c_lines.append(f"HF / Paddle / Torch models on C: {format_bytes(c_info['hf_bytes'])}")
+        if c_info["tools_bytes"] > 0:
+            c_lines.append(f"uv / pip caches on C: {format_bytes(c_info['tools_bytes'])}")
+        c_summary = "  |  ".join(c_lines) if c_lines else "0 B app caches remaining on C: drive"
+        c_lbl = QLabel(f"Detected on C:     {c_summary}")
+        c_lbl.setObjectName("AccentHeading" if c_info["total_bytes"] > 0 else "SuccessText")
+        c_lbl.setWordWrap(True)
+        c_l.addWidget(c_lbl)
+        lay.addWidget(cur_box)
+
+        dest_lbl = QLabel("Destination Install & Storage Folder:")
+        dest_lbl.setObjectName("AccentHeading")
+        lay.addWidget(dest_lbl)
+
+        row_d = QHBoxLayout()
+        row_d.setSpacing(8)
+        self.dest_e = QLineEdit(initial_dest or str(ws))
+        self.dest_e.textChanged.connect(self._update_dest_free)
+        b_br = AnimatedButton("Browse Drive / Folder...", "secondary")
+        b_br.clicked.connect(self._browse_dest)
+        b_cur = AnimatedButton("Use Current Folder (Move C: Only)", "ghost", compact=True)
+        b_cur.clicked.connect(lambda: self.dest_e.setText(str(ws)))
+        row_d.addWidget(self.dest_e, 1)
+        row_d.addWidget(b_br)
+        lay.addLayout(row_d)
+
+        info_row = QHBoxLayout()
+        self.free_lbl = QLabel("")
+        self.free_lbl.setObjectName("MutedText")
+        info_row.addWidget(self.free_lbl, 1)
+        info_row.addWidget(b_cur)
+        lay.addLayout(info_row)
+
+        opts_box = QFrame()
+        opts_box.setObjectName("SubPanel")
+        o_l = QVBoxLayout(opts_box)
+        o_l.setContentsMargins(12, 10, 12, 10)
+        o_l.setSpacing(8)
+
+        self.chk_venv = QCheckBox("Transfer Python environment (.venv) & rebind Python runtime inside target folder")
+        self.chk_venv.setChecked(True)
+        self.chk_hf = QCheckBox(
+            f"Move Handwriting Automator HF / Paddle / Torch models off C: ({format_bytes(c_info['hf_bytes'])}) — leaves other AI apps untouched"
+        )
+        self.chk_hf.setChecked(c_info["hf_bytes"] > 0)
+        self.chk_tools = QCheckBox(
+            f"Clean uv / pip package caches on C: ({format_bytes(c_info['tools_bytes'])}) after copying Python runtime"
+        )
+        self.chk_tools.setChecked(c_info["tools_bytes"] > 0)
+        self.chk_cleanup = QCheckBox("Remove old heavy copies (.venv / DiffusionPen weights / .cache / data) from source after verified copy")
+        self.chk_cleanup.setChecked(True)
+        for chk in (self.chk_venv, self.chk_hf, self.chk_tools, self.chk_cleanup):
+            chk.setStyleSheet("background: transparent;")
+            o_l.addWidget(chk)
+        lay.addWidget(opts_box)
+
+        lay.addStretch(1)
+
+        bot = QHBoxLayout()
+        bot.addStretch(1)
+        b_cancel = AnimatedButton("Cancel", "secondary")
+        b_cancel.clicked.connect(self.reject)
+        self.start_btn = AnimatedButton("Start Verified Transfer", "success")
+        self.start_btn.clicked.connect(self._on_start)
+        bot.addWidget(b_cancel)
+        bot.addWidget(self.start_btn)
+        lay.addLayout(bot)
+
+        self._update_dest_free()
+
+    def _browse_dest(self):
+        cur = Path(self.dest_e.text().strip() or str(self.backend.workspace))
+        start_dir = str(cur.parent if cur.parent.exists() else cur)
+        chosen = QFileDialog.getExistingDirectory(self, "Select Destination Folder (e.g. D:\\HandwritingAutomator)", start_dir)
+        if chosen:
+            p = Path(chosen)
+            # If user clicked a bare drive root like D:\, suggest D:\HandwritingAutomator
+            if p.parent == p:
+                p = p / "HandwritingAutomator"
+            self.dest_e.setText(str(p))
+
+    def _update_dest_free(self):
+        raw = self.dest_e.text().strip()
+        if not raw:
+            self.free_lbl.setText("Enter or browse a destination folder.")
+            return
+        free_b = self.backend.get_free_drive_bytes(Path(raw))
+        same = Path(raw).expanduser().resolve() == self.backend.workspace.resolve()
+        self.chk_cleanup.setEnabled(not same)
+        if free_b > 0:
+            self.free_lbl.setText(f"Free space on target drive: {format_bytes(free_b)}" + (" (C: caches -> Workspace)" if same else ""))
+        else:
+            self.free_lbl.setText("Target drive free space will be checked on transfer.")
+
+    def _on_start(self):
+        dest_str = self.dest_e.text().strip()
+        if not dest_str:
+            QMessageBox.warning(self, "Missing Folder", "Select a valid destination folder.")
+            return
+        self.accepted_options = {
+            "target_dir": Path(dest_str).expanduser().resolve(),
+            "include_venv": self.chk_venv.isChecked(),
+            "migrate_c_caches": self.chk_hf.isChecked(),
+            "clean_c_tool_caches": self.chk_tools.isChecked(),
+            "remove_old_heavy": self.chk_cleanup.isChecked(),
+        }
+        self.accept()
+
+
 class WelcomeSetupView(SmoothScrollPage):
     """Dashboard & instant Engine Setup Wizard with MailVet-style KPI tiles & hairline cards."""
 
@@ -145,21 +298,6 @@ class WelcomeSetupView(SmoothScrollPage):
         for k in (self.kpi_glyphs, self.kpi_tpls, self.kpi_docs, self.kpi_engine):
             kpi_row.addWidget(k, 1)
         lay.addLayout(kpi_row)
-
-        # Scenario Comparison Banner (clean subtle card)
-        cmp_card = CardFrame(
-            "Which Option Gives Better Output?",
-            "Pick Option A for fast, razor-sharp CPU results or Option B if you are training heavily on handwritten pages with a GPU.",
-        )
-        cb_txt = QLabel(
-            "• Quick, sharp, reliable output on any laptop/CPU  ->  Choose Option A (1 two-page calibration sheet + Sketch Pad custom words/letters).\n"
-            "• Organic neural generation with heavy GPU training  ->  Choose Option B (DiffusionPen + TrOCR trained across many handwritten pages)."
-        )
-        cb_txt.setObjectName("MutedText")
-        cb_txt.setWordWrap(True)
-        cb_txt.setStyleSheet("line-height: 145%; background: transparent;")
-        cmp_card.body_layout.addWidget(cb_txt)
-        lay.addWidget(cmp_card)
 
         # Two Option Cards Side-by-Side
         opt_grid = QHBoxLayout()
@@ -244,6 +382,42 @@ class WelcomeSetupView(SmoothScrollPage):
         cb.addWidget(self.radio_b)
         opt_grid.addWidget(self.card_b, 1)
         lay.addLayout(opt_grid)
+
+        # Install & Storage Location Card right below Option A/B (immediately visible on Setup!)
+        self.storage_card = CardFrame(
+            "Install & Cache Location (Zero C: Cache)",
+            "Choose which drive/folder holds Python (.venv), ~5 GB AI models, caches, glyphs & outputs. Existing installs can be transferred cleanly.",
+            badge_text="CONTAINED",
+            badge_tone="green",
+        )
+        st_row = QHBoxLayout()
+        st_row.setSpacing(8)
+        self.storage_path_e = QLineEdit(str(self.backend.workspace))
+        self.storage_path_e.setReadOnly(True)
+        self.storage_path_e.setStyleSheet(f"font-family: '{MONO_FONT}', monospace; font-size: 9pt;")
+        st_row.addWidget(self.storage_path_e, 1)
+        self.storage_card.body_layout.addLayout(st_row)
+
+        st_btn_row = QHBoxLayout()
+        st_btn_row.setSpacing(8)
+        self.choose_dir_btn = AnimatedButton("Choose Install Folder...", "secondary")
+        self.choose_dir_btn.clicked.connect(self._on_choose_install_folder)
+        self.transfer_btn = AnimatedButton("Transfer / Move Everything...", "secondary")
+        self.transfer_btn.clicked.connect(self._open_transfer_dialog)
+        self.reset_dir_btn = AnimatedButton("Reset to App Folder", "ghost", compact=True)
+        self.reset_dir_btn.setToolTip("Reset install location back inside the Handwriting Automator folder")
+        self.reset_dir_btn.clicked.connect(self._on_reset_app_folder)
+        st_btn_row.addWidget(self.choose_dir_btn)
+        st_btn_row.addWidget(self.transfer_btn)
+        st_btn_row.addWidget(self.reset_dir_btn)
+        st_btn_row.addStretch(1)
+        self.storage_card.body_layout.addLayout(st_btn_row)
+
+        self.storage_hint_lbl = QLabel("")
+        self.storage_hint_lbl.setObjectName("MutedText")
+        self.storage_hint_lbl.setWordWrap(True)
+        self.storage_card.body_layout.addWidget(self.storage_hint_lbl)
+        lay.addWidget(self.storage_card)
 
         # Both Mode & Compute Backend
         cfg_card = CardFrame(
@@ -407,6 +581,86 @@ class WelcomeSetupView(SmoothScrollPage):
         self.status_lbl.style().unpolish(self.status_lbl)
         self.status_lbl.style().polish(self.status_lbl)
 
+        # Refresh Install & Cache Storage Location indicator
+        self.storage_path_e.setText(str(env.workspace))
+        free_txt = format_bytes(env.free_drive_bytes) if env.free_drive_bytes > 0 else "Unknown"
+        self.reset_dir_btn.setVisible(env.workspace.resolve() != self.backend.app_root.resolve())
+        if env.c_drive_cache_bytes > 0:
+            if self.storage_card.badge:
+                self.storage_card.badge.update_badge(f"{format_bytes(env.c_drive_cache_bytes)} ON C:", "orange")
+            self.storage_hint_lbl.setText(
+                f"Target Drive Free: {free_txt}  |  Detected {format_bytes(env.c_drive_cache_bytes)} of older HF / uv / pip caches on C: — click 'Transfer / Move Everything...' to pull them here."
+            )
+            self.storage_hint_lbl.setObjectName("WarnText")
+        else:
+            if self.storage_card.badge:
+                self.storage_card.badge.update_badge(f"{free_txt} FREE", "green")
+            self.storage_hint_lbl.setText(
+                f"Target Drive Free: {free_txt}  |  Zero C: cache mode active — .venv, models, uv/pip wheels, temp & outputs all live inside this folder."
+            )
+            self.storage_hint_lbl.setObjectName("SuccessText")
+        self.storage_hint_lbl.style().unpolish(self.storage_hint_lbl)
+        self.storage_hint_lbl.style().polish(self.storage_hint_lbl)
+
+    def _has_existing_data_or_env(self, env: EnvStatus) -> bool:
+        return bool(
+            env.option_a_ready
+            or env.option_b_packages_ready
+            or env.option_b_weights_ready
+            or env.total_glyphs > 0
+            or env.templates_count > 0
+            or env.c_drive_cache_bytes > 0
+            or (self.backend.workspace / ".venv").exists()
+        )
+
+    def _on_choose_install_folder(self):
+        cur = self.backend.workspace
+        chosen = QFileDialog.getExistingDirectory(
+            self,
+            "Choose Install & Cache Folder (Any Drive)",
+            str(cur.parent if cur.parent.exists() else cur),
+        )
+        if not chosen:
+            return
+        dest = Path(chosen)
+        if dest.parent == dest:
+            dest = dest / "HandwritingAutomator"
+        env = self.backend.probe_environment()
+        if self._has_existing_data_or_env(env):
+            self._open_transfer_dialog(initial_dest=str(dest))
+            return
+        rc = self.backend.set_install_location(dest, log=self.app.append_log)
+        if rc == 0:
+            self.app.append_log(f"[Setup] Storage & install folder set to: {dest}")
+            self.app.on_workspace_switched()
+
+    def _on_reset_app_folder(self):
+        target = self.backend.app_root
+        env = self.backend.probe_environment()
+        if self._has_existing_data_or_env(env):
+            self._open_transfer_dialog(initial_dest=str(target))
+            return
+        self.backend.set_install_location(target, log=self.app.append_log)
+        self.app.on_workspace_switched()
+
+    def _open_transfer_dialog(self, _checked=False, initial_dest: str = ""):
+        dlg = TransferStorageDialog(self.backend, self.app, initial_dest=initial_dest, parent=self)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        opts = dlg.accepted_options
+        self.app.run_background_task(
+            "Transfer Storage & Free C:",
+            lambda log: self.backend.transfer_workspace(
+                target_dir=opts["target_dir"],
+                migrate_c_caches=opts["migrate_c_caches"],
+                clean_c_tool_caches=opts["clean_c_tool_caches"],
+                remove_old_heavy=opts["remove_old_heavy"],
+                include_venv=opts["include_venv"],
+                log=log,
+            ),
+            lambda _rc: self.app.on_workspace_switched(),
+        )
+
     def _on_install_clicked(self):
         opt = self._selected_opt
         variant = self._torch_variant
@@ -531,9 +785,39 @@ class SettingsView(SmoothScrollPage):
         self.disk_ratio_bar.setFixedHeight(18)
         self.disk_card.body_layout.addWidget(self.disk_ratio_bar)
 
+        # Storage Relocation & C-Drive Cache Reclamation panel
+        reloc_box = QFrame()
+        reloc_box.setObjectName("SubPanel")
+        rl_l = QVBoxLayout(reloc_box)
+        rl_l.setContentsMargins(12, 10, 12, 10)
+        rl_l.setSpacing(6)
+
+        rl_top = QHBoxLayout()
+        rl_top.setSpacing(8)
+        self.storage_loc_lbl = QLabel(f"Install Folder: {self.backend.workspace}")
+        self.storage_loc_lbl.setObjectName("MonoPill")
+        self.storage_loc_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.c_cache_badge = StatusBadge("Checking C: caches...", "muted")
+        rl_top.addWidget(self.storage_loc_lbl, 1)
+        rl_top.addWidget(self.c_cache_badge)
+        rl_l.addLayout(rl_top)
+
+        self.c_cache_desc = QLabel("All caches, .venv packages, AI weights & temp files live inside your selected install folder.")
+        self.c_cache_desc.setObjectName("MutedText")
+        self.c_cache_desc.setWordWrap(True)
+        rl_l.addWidget(self.c_cache_desc)
+        self.disk_card.body_layout.addWidget(reloc_box)
+
         d_row = QHBoxLayout()
-        d_recalc = AnimatedButton("Recalculate Disk Usage", "secondary", compact=True)
+        d_row.setSpacing(8)
+        self.move_ws_btn = AnimatedButton("Move Everything to Another Drive...", "primary")
+        self.move_ws_btn.clicked.connect(self._open_transfer_dialog)
+        self.pull_c_btn = AnimatedButton("Transfer C: Caches Here", "secondary")
+        self.pull_c_btn.clicked.connect(self._transfer_c_caches_here)
+        d_recalc = AnimatedButton("Recalculate Disk Usage", "ghost", compact=True)
         d_recalc.clicked.connect(lambda: self.backend.refresh_disk_async(self.app.trigger_refresh_from_thread))
+        d_row.addWidget(self.move_ws_btn)
+        d_row.addWidget(self.pull_c_btn)
         d_row.addWidget(d_recalc)
         d_row.addStretch(1)
         self.disk_card.body_layout.addLayout(d_row)
@@ -859,6 +1143,43 @@ class SettingsView(SmoothScrollPage):
         self.backend.refresh_disk_async(self.app.trigger_refresh_from_thread)
         self.app.refresh_all_views()
 
+    def _open_transfer_dialog(self):
+        dlg = TransferStorageDialog(self.backend, self.app, parent=self)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        opts = dlg.accepted_options
+        self.app.run_background_task(
+            "Transfer Storage & Free C:",
+            lambda log: self.backend.transfer_workspace(
+                target_dir=opts["target_dir"],
+                migrate_c_caches=opts["migrate_c_caches"],
+                clean_c_tool_caches=opts["clean_c_tool_caches"],
+                remove_old_heavy=opts["remove_old_heavy"],
+                include_venv=opts["include_venv"],
+                log=log,
+            ),
+            lambda _rc: self.app.on_workspace_switched(),
+        )
+
+    def _transfer_c_caches_here(self):
+        c_info = self.backend.detect_c_drive_caches()
+        if c_info["total_bytes"] <= 0:
+            QMessageBox.information(self, "Already Clean", "No leftover Handwriting Automator caches were found on C:.")
+            return
+        msg = (
+            f"Transfer & clean {format_bytes(c_info['total_bytes'])} from C: into:\n{self.backend.workspace}\n\n"
+            f"• HuggingFace / Paddle / Torch models: {format_bytes(c_info['hf_bytes'])}\n"
+            f"• uv / pip package caches: {format_bytes(c_info['tools_bytes'])}\n\n"
+            "Unrelated AI models (e.g. Whisper) on C: will NOT be touched."
+        )
+        if QMessageBox.question(self, "Transfer C: Caches Into Workspace", msg) != QMessageBox.StandardButton.Yes:
+            return
+        self.app.run_background_task(
+            "Migrate C: Caches Here",
+            lambda log: self.backend.transfer_c_caches_into_workspace(clean_tool_caches=True, log=log),
+            lambda _rc: self.app.on_workspace_switched(),
+        )
+
     def _check_for_updates(self):
         self.upd_check_btn.setEnabled(False)
         self.upd_status_lbl.setText("Checking GitHub releases/latest...")
@@ -909,6 +1230,20 @@ class SettingsView(SmoothScrollPage):
 
         if self.disk_card.badge:
             self.disk_card.badge.update_badge(format_bytes(d.total), "yellow" if d.total > 0 else "muted")
+
+        free_txt = format_bytes(d.free_drive_bytes) if d.free_drive_bytes > 0 else "..."
+        self.storage_loc_lbl.setText(f"Install Folder: {self.backend.workspace}  ({free_txt} free)")
+        if d.c_drive_cache_bytes > 0:
+            self.c_cache_badge.update_badge(f"{format_bytes(d.c_drive_cache_bytes)} ON C:", "orange")
+            self.c_cache_desc.setText(
+                f"Detected on C: -> Models: {format_bytes(d.c_drive_hf_bytes)} | uv/pip cache: {format_bytes(d.c_drive_tools_bytes)}. "
+                "Click 'Transfer C: Caches Here' or 'Move Everything...' to move off C: cleanly."
+            )
+            self.pull_c_btn.setEnabled(True)
+        else:
+            self.c_cache_badge.update_badge("0 B ON C: (CONTAINED)", "green")
+            self.c_cache_desc.setText("Zero Handwriting Automator caches on C: — everything lives inside your selected install folder.")
+            self.pull_c_btn.setEnabled(False)
 
     def refresh_status(self, env: EnvStatus):
         cur_theme = self.backend.config.get("theme", "dark")

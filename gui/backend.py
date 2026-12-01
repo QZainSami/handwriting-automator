@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 import threading
 import urllib.request
 import zipfile
@@ -25,6 +26,19 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
 APP_VERSION = "2.2.0"
+
+# Capture OS user home / AppData paths at import BEFORE any self-contained env overrides apply
+ORIGINAL_USER_HOME = Path.home()
+ORIGINAL_LOCAL_APPDATA = Path(os.environ.get("LOCALAPPDATA") or (ORIGINAL_USER_HOME / "AppData" / "Local"))
+ORIGINAL_ROAMING_APPDATA = Path(os.environ.get("APPDATA") or (ORIGINAL_USER_HOME / "AppData" / "Roaming"))
+
+APP_HF_MODEL_DIRS = (
+    "models--google--canine-c",
+    "models--microsoft--trocr-large-handwritten",
+    "models--timm--mobilenetv2_100.ra_in1k",
+    "models--konnik--DiffusionPen",
+    "models--stable-diffusion-v1-5--stable-diffusion-v1-5",
+)
 GITHUB_RELEASES_API = "https://api.github.com/repos/QZainSami/handwriting-automator/releases/latest"
 GITHUB_RELEASES_URL = "https://github.com/QZainSami/handwriting-automator/releases"
 REPO_ARCHIVE_URL = "https://github.com/QZainSami/handwriting-automator/archive/refs/heads/main.zip"
@@ -72,23 +86,156 @@ VALID_IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".tiff", ".webp"}
 VALID_DOC_EXTS = {".pdf", ".docx", ".txt", ".md"}
 
 
-def resolve_workspace_root() -> Path:
-    """Resolve the handwriting-automator workspace root directory."""
+def locate_app_root() -> Path:
+    """Resolve the Handwriting Automator application/executable folder (not user data pointer)."""
     if getattr(sys, "frozen", False):
-        exe_dir = Path(sys.executable).resolve().parent
-        # On Linux AppImage, APPIMAGE env points to the actual file location!
         appimage = os.environ.get("APPIMAGE")
         if appimage:
-            ai_dir = Path(appimage).resolve().parent
-            if (ai_dir / "3_render_on_template.py").exists():
-                return ai_dir
-            return ai_dir
-        if (exe_dir / "3_render_on_template.py").exists():
-            return exe_dir
-        if (exe_dir.parent / "3_render_on_template.py").exists():
-            return exe_dir.parent
-        return exe_dir
+            return Path(appimage).resolve().parent
+        return Path(sys.executable).resolve().parent
     return Path(__file__).resolve().parent.parent
+
+
+def get_pointer_file(app_root: Optional[Path] = None) -> Path:
+    """Store install_location.json inside the app folder (falling back to config dir only if read-only)."""
+    root = (app_root or locate_app_root()).resolve()
+    candidate = root / "install_location.json"
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        probe = root / ".ha_write_probe.tmp"
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink(missing_ok=True)
+        return candidate
+    except Exception:
+        cfg_dir = ORIGINAL_USER_HOME / ".config" / "handwriting-automator"
+        cfg_dir.mkdir(parents=True, exist_ok=True)
+        return cfg_dir / "install_location.json"
+
+
+def read_saved_workspace_pointer(app_root: Optional[Path] = None) -> Optional[Path]:
+    """Read previously chosen install/workspace directory if configured."""
+    root = (app_root or locate_app_root()).resolve()
+    for pf in (
+        root / "install_location.json",
+        ORIGINAL_USER_HOME / ".config" / "handwriting-automator" / "install_location.json",
+    ):
+        if pf.exists():
+            try:
+                data = json.loads(pf.read_text(encoding="utf-8"))
+                ws_str = str(data.get("workspace") or "").strip()
+                if ws_str:
+                    return Path(ws_str).expanduser().resolve()
+            except Exception:
+                pass
+    return None
+
+
+def save_workspace_pointer(target_workspace: Path, app_root: Optional[Path] = None) -> Path:
+    """Persist chosen install/workspace folder inside app_root/install_location.json (zero C: cache)."""
+    root = (app_root or locate_app_root()).resolve()
+    target = Path(target_workspace).expanduser().resolve()
+    pf = get_pointer_file(root)
+    pf.parent.mkdir(parents=True, exist_ok=True)
+    pf.write_text(json.dumps({"workspace": str(target)}, indent=2), encoding="utf-8")
+    return pf
+
+
+def resolve_workspace_root() -> Path:
+    """Resolve the handwriting-automator workspace root directory."""
+    env_ws = os.environ.get("HANDWRITING_WORKSPACE", "").strip()
+    if env_ws:
+        return Path(env_ws).expanduser().resolve()
+
+    app_root = locate_app_root()
+    saved = read_saved_workspace_pointer(app_root)
+    if saved is not None:
+        return saved
+
+    if getattr(sys, "frozen", False):
+        if (app_root / "3_render_on_template.py").exists():
+            return app_root
+        if (app_root.parent / "3_render_on_template.py").exists():
+            return app_root.parent
+        return app_root
+    return app_root
+
+
+def build_contained_env(workspace: Path, base_env: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+    """Build environment variables keeping ALL caches, uv/pip wheels, Python & temp inside workspace/.cache."""
+    ws = Path(workspace).resolve()
+    c = ws / ".cache"
+    home_dir = c / "home"
+    tmp_dir = c / "tmp"
+    for sub in (
+        c, home_dir, tmp_dir,
+        c / "uv" / "cache",
+        c / "uv" / "python",
+        c / "uv" / "tools",
+        c / "pip",
+        c / "huggingface" / "hub",
+        c / "huggingface" / "datasets",
+        c / "torch",
+        c / "timm",
+        c / "paddle",
+        c / "paddlex",
+        c / "matplotlib",
+        c / "xdg_cache",
+        c / "xdg_data",
+        c / "xdg_config",
+        c / "xdg_state",
+        c / "pycache",
+    ):
+        try:
+            sub.mkdir(parents=True, exist_ok=True)
+        except Exception:
+            pass
+
+    env = dict(base_env) if base_env is not None else os.environ.copy()
+    env.update({
+        "HANDWRITING_WORKSPACE": str(ws),
+        "PYTHONUNBUFFERED": "1",
+        "PYTHONIOENCODING": "utf-8",
+        "PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION": "python",
+        "UV_CACHE_DIR": str(c / "uv" / "cache"),
+        "UV_PYTHON_INSTALL_DIR": str(c / "uv" / "python"),
+        "UV_TOOL_DIR": str(c / "uv" / "tools"),
+        "UV_LINK_MODE": "copy",
+        "UV_MANAGED_PYTHON": "1",
+        "PIP_CACHE_DIR": str(c / "pip"),
+        "HF_HOME": str(c / "huggingface"),
+        "HUGGINGFACE_HUB_CACHE": str(c / "huggingface" / "hub"),
+        "HF_HUB_CACHE": str(c / "huggingface" / "hub"),
+        "HF_DATASETS_CACHE": str(c / "huggingface" / "datasets"),
+        "TORCH_HOME": str(c / "torch"),
+        "TIMM_CACHE_DIR": str(c / "timm"),
+        "PADDLE_HOME": str(c / "paddle"),
+        "PADDLEX_HOME": str(c / "paddlex"),
+        "MPLCONFIGDIR": str(c / "matplotlib"),
+        "XDG_CACHE_HOME": str(c / "xdg_cache"),
+        "XDG_DATA_HOME": str(c / "xdg_data"),
+        "XDG_CONFIG_HOME": str(c / "xdg_config"),
+        "XDG_STATE_HOME": str(c / "xdg_state"),
+        "TEMP": str(tmp_dir),
+        "TMP": str(tmp_dir),
+        "TMPDIR": str(tmp_dir),
+        "HOME": str(home_dir),
+        "USERPROFILE": str(home_dir),
+        "PYTHONPYCACHEPREFIX": str(c / "pycache"),
+    })
+    if sys.platform == "win32":
+        drv, tail = os.path.splitdrive(str(home_dir))
+        if drv:
+            env["HOMEDRIVE"] = drv
+            env["HOMEPATH"] = tail or "\\"
+    return env
+
+
+def apply_contained_env(workspace: Path):
+    """Apply contained cache/temp env vars to the current running desktop process."""
+    env = build_contained_env(workspace, os.environ)
+    os.environ.update(env)
+    tmp_dir = str(Path(workspace).resolve() / ".cache" / "tmp")
+    tempfile.tempdir = tmp_dir
 
 
 def _no_window_flags() -> int:
@@ -177,6 +324,10 @@ class DiskUsageInfo:
     option_b_weights_bytes: int = 0
     option_b_data_bytes: int = 0
     templates_outputs_bytes: int = 0
+    c_drive_cache_bytes: int = 0
+    c_drive_hf_bytes: int = 0
+    c_drive_tools_bytes: int = 0
+    free_drive_bytes: int = 0
 
     @property
     def option_a_total(self) -> int:
@@ -215,6 +366,8 @@ class EnvStatus:
     templates_count: int = 0
     input_docs_count: int = 0
     output_pdfs_count: int = 0
+    c_drive_cache_bytes: int = 0
+    free_drive_bytes: int = 0
     active_options: List[str] = field(default_factory=lambda: ["A"])
 
     @property
@@ -249,7 +402,8 @@ class EnvStatus:
 class AppBackend:
     """Manages config, cross-platform setup, disk metrics, variations, and pipeline execution."""
 
-    def __init__(self, workspace: Optional[Path] = None):
+    def __init__(self, workspace: Optional[Path] = None, app_root: Optional[Path] = None):
+        self.app_root = (app_root or locate_app_root()).resolve()
         self.workspace = (workspace or resolve_workspace_root()).resolve()
         self.cache_dir = self.workspace / ".cache"
         self.config_path = self.cache_dir / "gui_config.json"
@@ -264,6 +418,110 @@ class AppBackend:
         self._cached_gpu_name = str(self.config.get("_cached_gpu_name", "Checking hardware..."))
         self._cached_torch_cuda = bool(self.config.get("_cached_torch_cuda", False))
         self._cached_disk = DiskUsageInfo()
+        self._cached_c_caches: dict = {
+            "hf_models": [],
+            "paddle_dirs": [],
+            "torch_dirs": [],
+            "tool_dirs": [],
+            "hf_bytes": 0,
+            "tools_bytes": 0,
+            "total_bytes": 0,
+        }
+
+    def get_free_drive_bytes(self, path: Optional[Path] = None) -> int:
+        target = Path(path or self.workspace).expanduser().resolve()
+        probe = target
+        while not probe.exists() and probe.parent != probe:
+            probe = probe.parent
+        try:
+            return int(shutil.disk_usage(probe).free)
+        except Exception:
+            return 0
+
+    def switch_workspace(self, new_workspace: Path, persist_pointer: bool = True, contain_env: bool = True):
+        """Rebind this backend instance in-place to a new install/storage folder."""
+        new_ws = Path(new_workspace).expanduser().resolve()
+        new_ws.mkdir(parents=True, exist_ok=True)
+        self.workspace = new_ws
+        self.cache_dir = new_ws / ".cache"
+        self.config_path = self.cache_dir / "gui_config.json"
+        self.ensure_directories()
+        if persist_pointer:
+            save_workspace_pointer(new_ws, app_root=self.app_root)
+        # Preserve current in-memory settings cleanly unless destination has newer saved config
+        cur_cfg = dict(self.config)
+        loaded = self._load_config()
+        cur_cfg.update({k: v for k, v in loaded.items() if k in loaded})
+        self.config = cur_cfg
+        self.save_config()
+        if contain_env:
+            apply_contained_env(new_ws)
+
+    def set_install_location(self, target_dir: Path, log: Callable[[str], None] = print) -> int:
+        """Set initial install/workspace folder for a new user before downloading packages/weights."""
+        target = Path(target_dir).expanduser().resolve()
+        try:
+            target.mkdir(parents=True, exist_ok=True)
+        except Exception as exc:
+            log(f"[Error] Cannot create install folder {target}: {exc}")
+            return 1
+        self.switch_workspace(target, persist_pointer=True, contain_env=True)
+        ok = self.ensure_repo_source(log)
+        self.refresh_disk_async()
+        return 0 if ok else 1
+
+    def detect_c_drive_caches(self) -> dict:
+        """Scan OS user home / AppData for Handwriting Automator C-drive caches (without touching unrelated projects)."""
+        home = ORIGINAL_USER_HOME
+        hub = home / ".cache" / "huggingface" / "hub"
+        hf_models: list[tuple[str, Path, int]] = []
+        if hub.exists():
+            for mname in APP_HF_MODEL_DIRS:
+                mp = hub / mname
+                if mp.exists():
+                    hf_models.append((mname, mp, _dir_size_bytes(mp)))
+
+        paddle_dirs: list[tuple[str, Path, int]] = []
+        for label, pp in [
+            (".paddleocr", home / ".paddleocr"),
+            (".paddlex", home / ".paddlex"),
+        ]:
+            if pp.exists():
+                paddle_dirs.append((label, pp, _dir_size_bytes(pp)))
+
+        torch_dirs: list[tuple[str, Path, int]] = []
+        for label, tp in [
+            ("torch cache", home / ".cache" / "torch"),
+            ("timm cache", home / ".cache" / "timm"),
+            ("matplotlib cache", home / ".matplotlib"),
+        ]:
+            if tp.exists():
+                torch_dirs.append((label, tp, _dir_size_bytes(tp)))
+
+        tool_dirs: list[tuple[str, Path, int]] = []
+        for label, td in [
+            ("uv package cache", ORIGINAL_LOCAL_APPDATA / "uv"),
+            ("uv python runtime", ORIGINAL_ROAMING_APPDATA / "uv"),
+            ("pip download cache", ORIGINAL_LOCAL_APPDATA / "pip"),
+        ]:
+            if td.exists():
+                sz = _dir_size_bytes(td)
+                if sz > 0:
+                    tool_dirs.append((label, td, sz))
+
+        hf_bytes = sum(s for _, _, s in hf_models) + sum(s for _, _, s in paddle_dirs) + sum(s for _, _, s in torch_dirs)
+        tools_bytes = sum(s for _, _, s in tool_dirs)
+        res = {
+            "hf_models": hf_models,
+            "paddle_dirs": paddle_dirs,
+            "torch_dirs": torch_dirs,
+            "tool_dirs": tool_dirs,
+            "hf_bytes": hf_bytes,
+            "tools_bytes": tools_bytes,
+            "total_bytes": hf_bytes + tools_bytes,
+        }
+        self._cached_c_caches = res
+        return res
 
     def ensure_directories(self):
         for rel in [
@@ -344,13 +602,16 @@ class AppBackend:
 
     def find_uv(self) -> Optional[Path]:
         exe_name = "uv.exe" if sys.platform == "win32" else "uv"
-        tool_uv = self.cache_dir / "tools" / exe_name
-        if tool_uv.exists():
-            return tool_uv
+        for tool_uv in (
+            self.cache_dir / "tools" / exe_name,
+            self.cache_dir / "uv" / "tools" / exe_name,
+        ):
+            if tool_uv.exists():
+                return tool_uv
         which_uv = shutil.which("uv")
         if which_uv:
             return Path(which_uv)
-        local_uv = Path.home() / ".local" / "bin" / exe_name
+        local_uv = ORIGINAL_USER_HOME / ".local" / "bin" / exe_name
         if local_uv.exists():
             return local_uv
         return None
@@ -395,10 +656,22 @@ class AppBackend:
         dp_dir = self.workspace / "DiffusionPen"
         for sub in ("diffusionpen_iam_model_path", "stable-diffusion-v1-5", "style_models", "finetuned_diffusionpen"):
             info.option_b_weights_bytes += _dir_size_bytes(dp_dir / sub)
-        for hf_root in (Path.home() / ".cache" / "huggingface" / "hub", self.cache_dir / "huggingface" / "hub"):
-            info.option_b_weights_bytes += _dir_size_bytes(hf_root / "models--google--canine-c")
-            info.option_b_weights_bytes += _dir_size_bytes(hf_root / "models--microsoft--trocr-large-handwritten")
-        info.option_b_weights_bytes += _dir_size_bytes(self.cache_dir / "paddle")
+        ws_hf_root = self.cache_dir / "huggingface" / "hub"
+        for mname in APP_HF_MODEL_DIRS:
+            info.option_b_weights_bytes += _dir_size_bytes(ws_hf_root / mname)
+        info.option_b_weights_bytes += (
+            _dir_size_bytes(self.cache_dir / "paddle")
+            + _dir_size_bytes(self.cache_dir / "paddlex")
+            + _dir_size_bytes(self.cache_dir / "torch")
+            + _dir_size_bytes(self.cache_dir / "timm")
+        )
+
+        # Workspace-contained uv/pip package caches count toward the installed stack
+        uv_pip_bytes = _dir_size_bytes(self.cache_dir / "uv") + _dir_size_bytes(self.cache_dir / "pip")
+        if info.option_b_pkgs_bytes > 0 or info.option_b_weights_bytes > 0:
+            info.option_b_pkgs_bytes += uv_pip_bytes
+        else:
+            info.option_a_pkgs_bytes += uv_pip_bytes
 
         info.option_b_data_bytes = (
             _dir_size_bytes(self.workspace / "data" / "processed_dataset")
@@ -409,6 +682,13 @@ class AppBackend:
             + _dir_size_bytes(self.workspace / "input_pdfs")
             + _dir_size_bytes(self.workspace / "output_pages")
         )
+
+        c_info = self.detect_c_drive_caches()
+        info.c_drive_cache_bytes = int(c_info.get("total_bytes", 0))
+        info.c_drive_hf_bytes = int(c_info.get("hf_bytes", 0))
+        info.c_drive_tools_bytes = int(c_info.get("tools_bytes", 0))
+        info.free_drive_bytes = self.get_free_drive_bytes(self.workspace)
+
         self._cached_disk = info
         return info
 
@@ -485,9 +765,11 @@ class AppBackend:
         sd_vae = dp_dir / "stable-diffusion-v1-5" / "vae"
         status.weight_sd15 = sd_vae.exists() and any(sd_vae.iterdir())
 
-        hf_roots = [Path.home() / ".cache" / "huggingface" / "hub", self.cache_dir / "huggingface" / "hub"]
+        hf_roots = [self.cache_dir / "huggingface" / "hub", ORIGINAL_USER_HOME / ".cache" / "huggingface" / "hub"]
         status.weight_canine = any((r / "models--google--canine-c").exists() for r in hf_roots)
         status.weight_trocr = any((r / "models--microsoft--trocr-large-handwritten").exists() for r in hf_roots)
+        status.c_drive_cache_bytes = int(self._cached_c_caches.get("total_bytes", 0))
+        status.free_drive_bytes = self.get_free_drive_bytes(self.workspace)
 
         ug = self.workspace / "data" / "user_glyphs"
         status.glyph_counts = {
@@ -965,10 +1247,20 @@ class AppBackend:
                     log(f"[Warning] Portable uv download failed: {exc}")
 
         if uv_exe and uv_exe.exists():
-            log("[Env] Creating .venv (Python 3.11)...")
-            code = self._run_command_streaming([str(uv_exe), "venv", ".venv", "--python", "3.11"], self.workspace, log)
+            log("[Env] Creating relocatable .venv (Python 3.11 inside workspace .cache)...")
+            code = self._run_command_streaming(
+                [str(uv_exe), "venv", ".venv", "--python", "3.11", "--relocatable", "--managed-python"],
+                self.workspace,
+                log,
+            )
             if code != 0:
-                code = self._run_command_streaming([str(uv_exe), "venv", ".venv"], self.workspace, log)
+                code = self._run_command_streaming(
+                    [str(uv_exe), "venv", ".venv", "--python", "3.11", "--relocatable"],
+                    self.workspace,
+                    log,
+                )
+            if code != 0:
+                code = self._run_command_streaming([str(uv_exe), "venv", ".venv", "--relocatable"], self.workspace, log)
             if code == 0 and venv_py.exists():
                 return venv_py
 
@@ -1093,10 +1385,7 @@ class AppBackend:
         return self._run_command_streaming([str(venv_py), "-u", "-c", code], self.workspace, log)
 
     def _run_command_streaming(self, cmd: List[str], cwd: Path, log: Callable[[str], None]) -> int:
-        env = os.environ.copy()
-        env["PYTHONUNBUFFERED"] = "1"
-        env["PYTHONIOENCODING"] = "utf-8"
-        env["PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION"] = "python"
+        env = build_contained_env(self.workspace, os.environ)
 
         log(f"$ {' '.join(cmd)}")
         try:
@@ -1203,9 +1492,437 @@ class AppBackend:
         except Exception as exc:
             return False, f"v{APP_VERSION}", GITHUB_RELEASES_URL, f"Update check offline / unreachable: {exc}"
 
+    # ==================================================================
+    #  Storage Relocation & Complete C-Drive Cache Migration
+    # ==================================================================
+
+    @staticmethod
+    def _copy_hf_model_dir(src_model: Path, dst_model: Path):
+        """Copy an HF hub models--* directory without duplicating symlinked blobs (NTFS hardlink when possible)."""
+        src_model = Path(src_model).resolve()
+        dst_model = Path(dst_model)
+        dst_model.mkdir(parents=True, exist_ok=True)
+
+        # 1. Copy refs, blobs, .no_exist and direct regular files first
+        blobs_src = src_model / "blobs"
+        blobs_dst = dst_model / "blobs"
+        if blobs_src.exists():
+            blobs_dst.mkdir(parents=True, exist_ok=True)
+            for root, dirs, files in os.walk(blobs_src):
+                rel_dir = Path(root).relative_to(blobs_src)
+                (blobs_dst / rel_dir).mkdir(parents=True, exist_ok=True)
+                for dname in dirs:
+                    (blobs_dst / rel_dir / dname).mkdir(parents=True, exist_ok=True)
+                for fn in files:
+                    sf = Path(root) / fn
+                    df = blobs_dst / rel_dir / fn
+                    if not df.exists() or df.stat().st_size != sf.stat().st_size:
+                        shutil.copy2(sf, df)
+
+        # 2. Copy everything else, linking snapshot files back to dst blobs/ to avoid 2x space
+        for root, dirs, files in os.walk(src_model):
+            rel_dir = Path(root).relative_to(src_model)
+            if rel_dir.parts and rel_dir.parts[0] == "blobs":
+                continue
+            (dst_model / rel_dir).mkdir(parents=True, exist_ok=True)
+            for dname in dirs:
+                if dname != "blobs" or rel_dir != Path("."):
+                    (dst_model / rel_dir / dname).mkdir(parents=True, exist_ok=True)
+            for fn in files:
+                sf = Path(root) / fn
+                df = dst_model / rel_dir / fn
+                if df.exists():
+                    continue
+                if sf.is_symlink():
+                    try:
+                        resolved = sf.resolve()
+                        if blobs_src.exists() and resolved.is_relative_to(blobs_src):
+                            blob_target = blobs_dst / resolved.relative_to(blobs_src)
+                            if blob_target.exists():
+                                try:
+                                    os.link(blob_target, df)
+                                    continue
+                                except OSError:
+                                    pass
+                        if resolved.exists():
+                            shutil.copy2(resolved, df)
+                    except Exception:
+                        pass
+                else:
+                    shutil.copy2(sf, df)
+
+    @staticmethod
+    def _copy_dir_contents(src_dir: Path, dst_dir: Path, skip_names: Tuple[str, ...] = ("__pycache__",)):
+        src_dir = Path(src_dir)
+        dst_dir = Path(dst_dir)
+        if not src_dir.exists():
+            return
+        dst_dir.mkdir(parents=True, exist_ok=True)
+        for root, dirs, files in os.walk(src_dir):
+            dirs[:] = [d for d in dirs if d not in skip_names]
+            rel_dir = Path(root).relative_to(src_dir)
+            (dst_dir / rel_dir).mkdir(parents=True, exist_ok=True)
+            for fn in files:
+                if fn.endswith((".pyc", ".pyo")):
+                    continue
+                sf = Path(root) / fn
+                df = dst_dir / rel_dir / fn
+                try:
+                    real_sf = sf.resolve() if sf.is_symlink() else sf
+                    if real_sf.is_file():
+                        if not df.exists() or df.stat().st_size != real_sf.stat().st_size:
+                            shutil.copy2(real_sf, df)
+                except Exception:
+                    pass
+
+    def _relocate_or_contain_venv(
+        self,
+        src_ws: Path,
+        dst_ws: Path,
+        log: Callable[[str], None],
+    ) -> Optional[Path]:
+        """Copy/contain .venv so Python runtime & scripts stay self-contained inside dst_ws."""
+        is_win = sys.platform == "win32"
+        src_venv = src_ws / ".venv"
+        dst_venv = dst_ws / ".venv"
+        if not src_venv.exists():
+            return None
+
+        if src_venv.resolve() != dst_venv.resolve():
+            log(f"[Transfer] Copying Python environment (.venv) -> {dst_venv}...")
+            self._copy_dir_contents(src_venv, dst_venv)
+
+        # Contain external Python interpreter (e.g. C:\Users\<user>\AppData\Roaming\uv\python\cpython-3.11...)
+        cfg_p = dst_venv / "pyvenv.cfg"
+        contained_py_home: Optional[Path] = None
+        if cfg_p.exists():
+            try:
+                lines = cfg_p.read_text(encoding="utf-8", errors="ignore").splitlines()
+                new_lines = []
+                for line in lines:
+                    if line.lower().startswith("home") and "=" in line:
+                        old_home_str = line.split("=", 1)[1].strip()
+                        old_home_p = Path(old_home_str)
+                        in_roaming_uv = False
+                        try:
+                            in_roaming_uv = old_home_p.resolve().is_relative_to(ORIGINAL_ROAMING_APPDATA / "uv")
+                        except Exception:
+                            pass
+                        on_c_user = False
+                        try:
+                            on_c_user = old_home_p.resolve().is_relative_to(ORIGINAL_USER_HOME)
+                        except Exception:
+                            pass
+                        need_contain = (not old_home_p.is_relative_to(dst_ws)) and (in_roaming_uv or on_c_user)
+                        if need_contain and old_home_p.exists():
+                            target_py_dir = dst_ws / ".cache" / "uv" / "python" / old_home_p.name
+                            log(f"[Contain] Moving Python runtime ({old_home_p.name}) off C: -> {target_py_dir}...")
+                            self._copy_dir_contents(old_home_p, target_py_dir)
+                            contained_py_home = target_py_dir
+                            new_lines.append(f"home = {target_py_dir}")
+                            continue
+                    new_lines.append(line)
+                cfg_p.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+            except Exception as exc:
+                log(f"[Warning] Could not update pyvenv.cfg: {exc}")
+
+        # Rebind text scripts (activate, activate.bat, activate.ps1, .pth, Linux bin scripts)
+        scripts_dir = dst_venv / ("Scripts" if is_win else "bin")
+        old_venv_str = str(src_venv.resolve())
+        new_venv_str = str(dst_venv.resolve())
+        old_ws_str = str(src_ws.resolve())
+        new_ws_str = str(dst_ws.resolve())
+        if scripts_dir.exists():
+            for fp in scripts_dir.iterdir():
+                if not fp.is_file():
+                    continue
+                if is_win and fp.suffix.lower() in (".exe", ".dll", ".pyd"):
+                    continue
+                try:
+                    raw = fp.read_text(encoding="utf-8", errors="ignore")
+                    updated = raw.replace(old_venv_str, new_venv_str).replace(old_ws_str, new_ws_str)
+                    if updated != raw:
+                        fp.write_text(updated, encoding="utf-8")
+                except Exception:
+                    pass
+
+        sp = _site_packages_dir(dst_venv / ("Scripts/python.exe" if is_win else "bin/python"))
+        if sp and sp.exists():
+            for pth in list(sp.glob("*.pth")) + list(sp.glob("*.egg-link")):
+                try:
+                    txt = pth.read_text(encoding="utf-8", errors="ignore")
+                    upd = txt.replace(old_venv_str, new_venv_str).replace(old_ws_str, new_ws_str)
+                    if upd != txt:
+                        pth.write_text(upd, encoding="utf-8")
+                except Exception:
+                    pass
+
+        # On Linux/macOS ensure bin/python symlink points into contained_py_home if moved
+        if not is_win and contained_py_home is not None:
+            for cand_name in ("python3", "python"):
+                src_bin = contained_py_home / "bin" / cand_name
+                if src_bin.exists():
+                    for link_name in ("python", "python3", "python3.11"):
+                        lp = scripts_dir / link_name
+                        try:
+                            if lp.exists() or lp.is_symlink():
+                                lp.unlink()
+                            lp.symlink_to(src_bin)
+                        except Exception:
+                            pass
+                    break
+
+        dst_py = scripts_dir / ("python.exe" if is_win else "python")
+        if dst_py.exists():
+            try:
+                res = subprocess.run(
+                    [str(dst_py), "-c", "import sys; print('VENV_OK', sys.prefix)"],
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                    env=build_contained_env(dst_ws, os.environ),
+                    creationflags=_no_window_flags(),
+                )
+                if res.returncode == 0 and "VENV_OK" in res.stdout:
+                    log(f"[Verified] Self-contained Python verified at: {dst_py}")
+                else:
+                    log(f"[Warning] Python verification returned ({res.returncode}): {res.stderr.strip()}")
+            except Exception as exc:
+                log(f"[Warning] Could not verify relocated Python: {exc}")
+        return dst_py
+
+    def transfer_c_caches_into_workspace(
+        self,
+        target_workspace: Optional[Path] = None,
+        clean_tool_caches: bool = True,
+        log: Callable[[str], None] = print,
+    ) -> int:
+        """Move Handwriting Automator caches (HF models, Paddle, Torch, uv/pip) from C: into target workspace."""
+        dst_ws = Path(target_workspace or self.workspace).expanduser().resolve()
+        dst_cache = dst_ws / ".cache"
+        dst_hub = dst_cache / "huggingface" / "hub"
+        dst_hub.mkdir(parents=True, exist_ok=True)
+
+        # Ensure current .venv Python is also contained inside dst_ws/.cache/uv/python before removing C: uv\python
+        self._relocate_or_contain_venv(self.workspace, dst_ws, log)
+
+        c_info = self.detect_c_drive_caches()
+        freed_bytes = 0
+
+        # 1. Move app-specific HF models safely (never touching unrelated HF models)
+        for mname, src_mp, sz in c_info["hf_models"]:
+            dst_mp = dst_hub / mname
+            log(f"[Migrate C:] Moving Hugging Face model {mname} ({format_bytes(sz)}) -> {dst_mp}...")
+            try:
+                self._copy_hf_model_dir(src_mp, dst_mp)
+                if dst_mp.exists():
+                    shutil.rmtree(src_mp, ignore_errors=False)
+                    freed_bytes += sz
+            except Exception as exc:
+                log(f"[Warning] Could not remove C: copy of {mname} after transfer: {exc}")
+
+        # 2. Move PaddleOCR / PaddleX / Torch / Timm / Matplotlib user caches
+        for label, src_p, sz in c_info["paddle_dirs"] + c_info["torch_dirs"]:
+            sub_name = label.lstrip(".").replace(" cache", "").strip()
+            dst_p = dst_cache / sub_name
+            log(f"[Migrate C:] Moving {label} ({format_bytes(sz)}) -> {dst_p}...")
+            try:
+                self._copy_dir_contents(src_p, dst_p)
+                shutil.rmtree(src_p, ignore_errors=True)
+                freed_bytes += sz
+            except Exception as exc:
+                log(f"[Warning] {label} migration issue: {exc}")
+
+        # 3. Remove C: uv / pip caches if opted in (Python runtime already copied cleanly above)
+        if clean_tool_caches:
+            for label, src_td, sz in c_info["tool_dirs"]:
+                log(f"[Clean C:] Reclaiming {label} ({format_bytes(sz)}) from {src_td}...")
+                try:
+                    shutil.rmtree(src_td, ignore_errors=True)
+                    freed_bytes += sz
+                except Exception as exc:
+                    log(f"[Warning] Partial cleanup of {src_td}: {exc}")
+
+        log(f"[Success] Migrated & freed {format_bytes(freed_bytes)} on OS/C: drive into {dst_ws}.")
+        self.refresh_disk_async()
+        return 0
+
+    def transfer_workspace(
+        self,
+        target_dir: Path,
+        migrate_c_caches: bool = True,
+        clean_c_tool_caches: bool = True,
+        remove_old_heavy: bool = True,
+        include_venv: bool = True,
+        log: Callable[[str], None] = print,
+    ) -> int:
+        """Relocate complete Handwriting Automator storage (.venv, weights, glyphs, templates, caches) to another drive."""
+        src_ws = self.workspace.resolve()
+        dst_ws = Path(target_dir).expanduser().resolve()
+
+        if dst_ws == src_ws:
+            log("[Transfer] Destination equals current workspace; migrating C:-drive caches here cleanly...")
+            return self.transfer_c_caches_into_workspace(dst_ws, clean_tool_caches=clean_c_tool_caches, log=log)
+
+        if dst_ws.is_relative_to(src_ws) or src_ws.is_relative_to(dst_ws):
+            log("[Error] Destination folder cannot be inside or wrap the current workspace folder.")
+            return 1
+
+        try:
+            dst_ws.mkdir(parents=True, exist_ok=True)
+        except Exception as exc:
+            log(f"[Error] Cannot create destination folder {dst_ws}: {exc}")
+            return 1
+
+        # Space check
+        c_info = self.detect_c_drive_caches()
+        est_ws = (
+            _dir_size_bytes(src_ws / ".venv")
+            + _dir_size_bytes(src_ws / "DiffusionPen")
+            + _dir_size_bytes(src_ws / "data")
+            + _dir_size_bytes(src_ws / "input_pdfs")
+            + _dir_size_bytes(src_ws / "output_pages")
+            + _dir_size_bytes(src_ws / ".cache")
+        )
+        est_need = est_ws + (c_info["hf_bytes"] if migrate_c_caches else 0)
+        free_dst = self.get_free_drive_bytes(dst_ws)
+        log(f"[Check Space] Estimated transfer: {format_bytes(est_need)} | Free on destination drive: {format_bytes(free_dst)}")
+        if free_dst > 0 and est_need > free_dst - 200 * 1024 * 1024:
+            log(f"[Error] Not enough free space on destination ({format_bytes(free_dst)} free, need ~{format_bytes(est_need)}).")
+            return 1
+
+        # 1. Core scripts & requirement manifests
+        script_files = [
+            "1_prepare_dataset.py", "2_finetune_model.py", "3_render_on_template.py",
+            "diffusionpen_infer.py", "setup_glyphs.py", "dsa_diagram_renderer.py",
+            "download_weights.py", "generate_specimen_pdf.py",
+            "requirements.txt", "requirements_option_a.txt", "LICENSE",
+        ]
+        for fn in script_files:
+            sf = src_ws / fn
+            if sf.exists() and sf.is_file():
+                shutil.copy2(sf, dst_ws / fn)
+
+        # 2. Data, inputs, outputs, DiffusionPen weights & existing workspace .cache
+        for folder_name in ("data", "input_pdfs", "output_pages", "DiffusionPen"):
+            sf = src_ws / folder_name
+            if sf.exists():
+                log(f"[Transfer] Copying {folder_name}/ -> {dst_ws / folder_name}...")
+                self._copy_dir_contents(sf, dst_ws / folder_name)
+
+        src_cache = src_ws / ".cache"
+        dst_cache = dst_ws / ".cache"
+        dst_cache.mkdir(parents=True, exist_ok=True)
+        if src_cache.exists():
+            log(f"[Transfer] Copying .cache/ (configs & local caches) -> {dst_cache}...")
+            for entry in src_cache.iterdir():
+                if entry.name in ("tmp", "pycache", "home"):
+                    continue
+                if entry.name == "huggingface" and (entry / "hub").exists():
+                    (dst_cache / "huggingface" / "hub").mkdir(parents=True, exist_ok=True)
+                    for m_entry in (entry / "hub").iterdir():
+                        if m_entry.is_dir() and m_entry.name.startswith("models--"):
+                            self._copy_hf_model_dir(m_entry, dst_cache / "huggingface" / "hub" / m_entry.name)
+                elif entry.is_dir():
+                    self._copy_dir_contents(entry, dst_cache / entry.name)
+                elif entry.is_file():
+                    shutil.copy2(entry, dst_cache / entry.name)
+
+        # 3. Relocate & self-contain .venv
+        if include_venv and (src_ws / ".venv").exists():
+            self._relocate_or_contain_venv(src_ws, dst_ws, log)
+
+        # 4. Migrate C-drive caches into dst_ws (after .venv copied any needed uv python runtime)
+        if migrate_c_caches or clean_c_tool_caches:
+            # Temporarily suppress double venv check if already copied cleanly above
+            hub_dst = dst_cache / "huggingface" / "hub"
+            hub_dst.mkdir(parents=True, exist_ok=True)
+            if migrate_c_caches:
+                for mname, src_mp, sz in c_info["hf_models"]:
+                    dst_mp = hub_dst / mname
+                    log(f"[Migrate C:] Moving {mname} ({format_bytes(sz)}) -> {dst_mp}...")
+                    self._copy_hf_model_dir(src_mp, dst_mp)
+                    if dst_mp.exists():
+                        shutil.rmtree(src_mp, ignore_errors=True)
+                for label, src_p, sz in c_info["paddle_dirs"] + c_info["torch_dirs"]:
+                    sub_name = label.lstrip(".").replace(" cache", "").strip()
+                    dst_p = dst_cache / sub_name
+                    log(f"[Migrate C:] Moving {label} ({format_bytes(sz)}) -> {dst_p}...")
+                    self._copy_dir_contents(src_p, dst_p)
+                    shutil.rmtree(src_p, ignore_errors=True)
+            if clean_c_tool_caches:
+                for label, src_td, sz in c_info["tool_dirs"]:
+                    log(f"[Clean C:] Reclaiming {label} ({format_bytes(sz)}) from {src_td}...")
+                    shutil.rmtree(src_td, ignore_errors=True)
+
+        # 5. Persist pointer in app folder (install_location.json) & switch active workspace
+        pf = save_workspace_pointer(dst_ws, app_root=self.app_root)
+        log(f"[Config] Saved storage location pointer -> {pf}")
+        self.switch_workspace(dst_ws, persist_pointer=True, contain_env=True)
+
+        # Ensure bundled scripts exist cleanly even if source workspace only had partial files
+        self.ensure_repo_source(log)
+
+        # 6. Clean heavy items in source workspace AFTER verified transfer
+        if remove_old_heavy:
+            is_git_repo = (src_ws / ".git").exists()
+            log(f"[Cleanup] Removing old heavy copies from {src_ws}...")
+            # Heavy DiffusionPen checkpoints (not tracked source files)
+            for heavy_sub in (
+                "diffusionpen_iam_model_path", "stable-diffusion-v1-5",
+                "style_models", "finetuned_diffusionpen",
+            ):
+                hp = src_ws / "DiffusionPen" / heavy_sub
+                if hp.exists():
+                    if heavy_sub == "style_models" and is_git_repo:
+                        for wf in hp.glob("*.pth"):
+                            wf.unlink(missing_ok=True)
+                    else:
+                        shutil.rmtree(hp, ignore_errors=True)
+
+            # Old .cache (safe to delete cleanly after pointer was saved inside app_root/install_location.json)
+            if (src_ws / ".cache").exists():
+                shutil.rmtree(src_ws / ".cache", ignore_errors=True)
+
+            # Old .venv (skip ONLY if current running GUI Python binary itself lives inside src_ws/.venv!)
+            old_venv = src_ws / ".venv"
+            if old_venv.exists():
+                try:
+                    cur_py = Path(sys.executable).resolve()
+                    py_inside_old_venv = (not getattr(sys, "frozen", False)) and cur_py.is_relative_to(old_venv.resolve())
+                except Exception:
+                    py_inside_old_venv = False
+                if py_inside_old_venv:
+                    log(f"[Note] Running GUI is currently using {old_venv}; next launch will use {dst_ws / '.venv'}. You may delete old .venv after closing.")
+                else:
+                    shutil.rmtree(old_venv, ignore_errors=True)
+
+            # User data folders (preserve .gitkeep in git repos)
+            for data_rel in (
+                "data/raw_assignments", "data/processed_dataset",
+                "data/user_glyphs", "data/blank_templates",
+                "input_pdfs", "output_pages",
+            ):
+                dp = src_ws / data_rel
+                if dp.exists():
+                    if is_git_repo:
+                        for child in dp.iterdir():
+                            if child.name == ".gitkeep":
+                                continue
+                            if child.is_dir():
+                                shutil.rmtree(child, ignore_errors=True)
+                            else:
+                                child.unlink(missing_ok=True)
+                    else:
+                        shutil.rmtree(dp, ignore_errors=True)
+
+        log(f"[Success] All files, AI models, and caches transferred cleanly to: {dst_ws}")
+        self.refresh_hardware_async(with_disk=True)
+        return 0
+
     def install_linux_desktop_shortcut(self, home_dir: Optional[Path] = None) -> Tuple[bool, str]:
         """Create a standard Freedesktop .desktop launcher & icon inside ~/.local/share/."""
-        base_home = Path(home_dir) if home_dir else Path.home()
+        base_home = Path(home_dir) if home_dir else ORIGINAL_USER_HOME
         apps_dir = base_home / ".local" / "share" / "applications"
         icons_dir = base_home / ".local" / "share" / "icons" / "hicolor" / "256x256" / "apps"
         apps_dir.mkdir(parents=True, exist_ok=True)

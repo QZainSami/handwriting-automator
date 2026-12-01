@@ -117,6 +117,15 @@ class DiffusionPenWordSynthesizer:
             self._load_error = msg
             return False
 
+        _ws_cache = self.workspace / ".cache"
+        (_ws_cache / "huggingface" / "hub").mkdir(parents=True, exist_ok=True)
+        (_ws_cache / "torch").mkdir(parents=True, exist_ok=True)
+        (_ws_cache / "timm").mkdir(parents=True, exist_ok=True)
+        os.environ.setdefault("HF_HOME", str(_ws_cache / "huggingface"))
+        os.environ.setdefault("HUGGINGFACE_HUB_CACHE", str(_ws_cache / "huggingface" / "hub"))
+        os.environ.setdefault("TORCH_HOME", str(_ws_cache / "torch"))
+        os.environ.setdefault("TIMM_CACHE_DIR", str(_ws_cache / "timm"))
+
         import sys
         import torch
         from torchvision import transforms

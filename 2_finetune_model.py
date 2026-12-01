@@ -17,22 +17,34 @@ import subprocess
 from pathlib import Path
 import shutil
 
-SCRIPT_DIR = Path(__file__).resolve().parent
+SCRIPT_DIR = Path(os.environ.get("HANDWRITING_WORKSPACE") or Path(__file__).resolve().parent).resolve()
 DIFFUSIONPEN_DIR = SCRIPT_DIR / "DiffusionPen"
 DATASET_DIR = SCRIPT_DIR / "data" / "processed_dataset"
 CACHE_DIR = SCRIPT_DIR / ".cache"
+for _sub in (
+    CACHE_DIR / "huggingface" / "hub",
+    CACHE_DIR / "torch",
+    CACHE_DIR / "timm",
+    CACHE_DIR / "paddle",
+    CACHE_DIR / "paddlex",
+    CACHE_DIR / "home",
+    CACHE_DIR / "tmp",
+):
+    _sub.mkdir(parents=True, exist_ok=True)
 
-# Set up environment variables
-user_hf = Path.home() / ".cache" / "huggingface"
-if (user_hf / "hub" / "models--google--canine-c").exists():
-    os.environ["HF_HOME"] = str(user_hf)
-else:
-    os.environ.setdefault("HF_HOME", str(CACHE_DIR / "huggingface"))
-
-os.environ.setdefault("USERPROFILE", str(CACHE_DIR))
-os.environ.setdefault("HOME", str(CACHE_DIR))
-os.environ.setdefault("PADDLE_HOME", str(CACHE_DIR / "paddle"))
-os.environ.setdefault("TORCH_HOME", str(CACHE_DIR / "torch"))
+# Keep all HuggingFace, Torch, Timm, Paddle & Home caches strictly inside workspace/.cache
+os.environ["HF_HOME"] = str(CACHE_DIR / "huggingface")
+os.environ["HUGGINGFACE_HUB_CACHE"] = str(CACHE_DIR / "huggingface" / "hub")
+os.environ["HF_HUB_CACHE"] = str(CACHE_DIR / "huggingface" / "hub")
+os.environ["TORCH_HOME"] = str(CACHE_DIR / "torch")
+os.environ["TIMM_CACHE_DIR"] = str(CACHE_DIR / "timm")
+os.environ["PADDLE_HOME"] = str(CACHE_DIR / "paddle")
+os.environ["PADDLEX_HOME"] = str(CACHE_DIR / "paddlex")
+os.environ["XDG_CACHE_HOME"] = str(CACHE_DIR / "xdg_cache")
+os.environ["USERPROFILE"] = str(CACHE_DIR / "home")
+os.environ["HOME"] = str(CACHE_DIR / "home")
+os.environ["TEMP"] = str(CACHE_DIR / "tmp")
+os.environ["TMP"] = str(CACHE_DIR / "tmp")
 os.environ.setdefault("PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION", "python")
 
 

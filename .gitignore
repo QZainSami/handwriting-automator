@@ -51,6 +51,7 @@ DiffusionPen/style_models/*.pth
 
 # --- Caches & Logging ---
 .cache/
+install_location.json
 *.cache
 .pytest_cache/
 .coverage
