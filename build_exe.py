@@ -216,12 +216,22 @@ def _ensure_build_venv(target: str) -> tuple[Path, Path]:
         print("[Error] uv not found on PATH.")
         sys.exit(1)
 
+    # Keep uv caches/python strictly inside ROOT/.cache/uv
+    os.environ.setdefault("UV_CACHE_DIR", str(ROOT / ".cache" / "uv" / "cache"))
+    os.environ.setdefault("UV_PYTHON_INSTALL_DIR", str(ROOT / ".cache" / "uv" / "python"))
+
     BUILD_DIR.mkdir(parents=True, exist_ok=True)
     is_win = (target == "windows")
     py_exe = BUILD_VENV / ("Scripts/python.exe" if is_win else "bin/python")
     pyinstaller_exe = BUILD_VENV / ("Scripts/pyinstaller.exe" if is_win else "bin/pyinstaller")
+    local_py_cands = list((ROOT / ".cache" / "uv" / "python").glob("cpython-*/python.exe" if is_win else "cpython-*/bin/python3"))
+    py_arg = str(local_py_cands[0]) if local_py_cands else "3.11"
     if not py_exe.exists():
-        run([uv, "venv", str(BUILD_VENV), "--python", "3.11"])
+        run([uv, "venv", str(BUILD_VENV), "--python", py_arg, "--relocatable"])
+    elif local_py_cands:
+        probe = subprocess.run([str(py_exe), "-c", "import sys"], capture_output=True)
+        if probe.returncode != 0:
+            run([uv, "venv", str(BUILD_VENV), "--python", py_arg, "--allow-existing", "--relocatable"])
     if not pyinstaller_exe.exists():
         run([uv, "pip", "install", "--python", str(py_exe), "pillow", "pyinstaller", "PySide6-Essentials"])
     return py_exe, pyinstaller_exe

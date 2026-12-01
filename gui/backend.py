@@ -1614,13 +1614,19 @@ class AppBackend:
                         except Exception:
                             pass
                         need_contain = (not old_home_p.is_relative_to(dst_ws)) and (in_roaming_uv or on_c_user)
+                        fallback_contained = dst_ws / ".cache" / "uv" / "python" / old_home_p.name
                         if need_contain and old_home_p.exists():
-                            target_py_dir = dst_ws / ".cache" / "uv" / "python" / old_home_p.name
+                            target_py_dir = fallback_contained
                             log(f"[Contain] Moving Python runtime ({old_home_p.name}) off C: -> {target_py_dir}...")
                             self._copy_dir_contents(old_home_p, target_py_dir)
                             contained_py_home = target_py_dir
                             new_lines.append(f"home = {target_py_dir}")
                             continue
+                        if fallback_contained.exists():
+                            contained_py_home = fallback_contained
+                            if not old_home_p.exists() or old_home_p.resolve() != fallback_contained.resolve():
+                                new_lines.append(f"home = {fallback_contained}")
+                                continue
                     new_lines.append(line)
                 cfg_p.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
             except Exception as exc:
@@ -1671,6 +1677,62 @@ class AppBackend:
                         except Exception:
                             pass
                     break
+
+        # Rebind venv launcher trampolines (especially Windows uv Scripts\python.exe) without touching site-packages
+        target_base_py: Optional[Path] = None
+        if contained_py_home is not None:
+            cand = contained_py_home / ("python.exe" if is_win else "bin/python3")
+            if cand.exists():
+                target_base_py = cand
+        elif cfg_p.exists():
+            try:
+                for ln in cfg_p.read_text(encoding="utf-8", errors="ignore").splitlines():
+                    if ln.lower().startswith("home") and "=" in ln:
+                        cand_dir = Path(ln.split("=", 1)[1].strip())
+                        cand = cand_dir / ("python.exe" if is_win else "bin/python3")
+                        if cand.exists():
+                            target_base_py = cand
+                        break
+            except Exception:
+                pass
+
+        if target_base_py and target_base_py.exists():
+            rebound = False
+            uv_exe = self.find_uv()
+            if uv_exe and uv_exe.exists():
+                try:
+                    rr = subprocess.run(
+                        [
+                            str(uv_exe),
+                            "venv",
+                            str(dst_venv),
+                            "--python",
+                            str(target_base_py),
+                            "--allow-existing",
+                            "--relocatable",
+                        ],
+                        capture_output=True,
+                        text=True,
+                        timeout=30,
+                        env=build_contained_env(dst_ws, os.environ),
+                        creationflags=_no_window_flags(),
+                    )
+                    rebound = (rr.returncode == 0)
+                except Exception:
+                    rebound = False
+            if not rebound:
+                try:
+                    rr2 = subprocess.run(
+                        [str(target_base_py), "-m", "venv", "--upgrade", str(dst_venv)],
+                        capture_output=True,
+                        text=True,
+                        timeout=30,
+                        env=build_contained_env(dst_ws, os.environ),
+                        creationflags=_no_window_flags(),
+                    )
+                    rebound = (rr2.returncode == 0)
+                except Exception:
+                    pass
 
         dst_py = scripts_dir / ("python.exe" if is_win else "python")
         if dst_py.exists():
