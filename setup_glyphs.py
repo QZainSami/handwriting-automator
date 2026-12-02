@@ -357,6 +357,7 @@ def extract_glyphs_from_photo(
     glyph_dir: Path = DEFAULT_GLYPH_DIR,
     ink_mode: str = "original",
     preview_out: Path = DEFAULT_PREVIEW_OUT,
+    allow_no_fiducials: bool = False,
 ) -> int:
     """Warps photographed Page 1 calibration sheet via corner fiducials and extracts all filled glyphs."""
     if not photo_path.exists():
@@ -371,9 +372,19 @@ def extract_glyphs_from_photo(
         M = cv2.getPerspectiveTransform(src_pts, FIDUCIAL_CENTERS)
         warped = cv2.warpPerspective(img_bgr, M, (CANON_W, CANON_H), flags=cv2.INTER_CUBIC)
         print("[Alignment] Detected 4 corner registration markers and aligned sheet cleanly.")
-    else:
-        print("[Warning] Could not detect all 4 corner black squares; resizing image directly as fallback.")
+    elif allow_no_fiducials:
+        print("[Warning] Could not detect all 4 corner black squares; resizing image directly (--allow_no_fiducials).")
         warped = cv2.resize(img_bgr, (CANON_W, CANON_H), interpolation=cv2.INTER_CUBIC)
+    else:
+        msg = (
+            f"Could not detect all 4 corner black alignment squares in '{photo_path.name}'.\n"
+            "  - Step 2 ('3. Extract 79 Glyphs') ONLY works on the printed/tablet 79-Box Page 1 Sheet\n"
+            "    from '1. Create Calibration PDF' (keep all 4 black corner squares visible).\n"
+            "  - Freeform lined notebook photos (like handwriting_style.jpeg) or old assignments belong in\n"
+            "    'Your Handwritten PDFs & Work Photos (data/raw_assignments/)' below instead!"
+        )
+        print(f"[Error] {msg}")
+        raise ValueError(msg)
 
     for sub in ["upper", "lower", "digits", "symbols"]:
         (glyph_dir / sub).mkdir(parents=True, exist_ok=True)
@@ -966,6 +977,8 @@ def main():
                         help="Destination folder for extracted glyphs (default: data/user_glyphs)")
     parser.add_argument("--ink", type=str, default="original", choices=["original", "blue", "black"],
                         help="Ink color preservation mode (original, blue, or black)")
+    parser.add_argument("--allow_no_fiducials", action="store_true",
+                        help="Force grid slicing even if 4 corner squares are missing (pre-cropped sheets only)")
     args = parser.parse_args()
 
     if not args.create_sheet and not args.extract and not args.extract_page2 and not args.harvest_work and not args.clear_work_variants:
@@ -979,7 +992,12 @@ def main():
         clear_harvested_work_samples(Path(args.glyph_dir))
 
     if args.extract:
-        extract_glyphs_from_photo(Path(args.extract), Path(args.glyph_dir), ink_mode=args.ink)
+        extract_glyphs_from_photo(
+            Path(args.extract),
+            Path(args.glyph_dir),
+            ink_mode=args.ink,
+            allow_no_fiducials=args.allow_no_fiducials,
+        )
 
     if args.extract_page2:
         extract_words_from_page2(

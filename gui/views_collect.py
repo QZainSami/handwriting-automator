@@ -205,12 +205,16 @@ class GlyphInspectorDialog(QDialog):
         self._refresh_tiles()
 
     def _save_pad_glyph(self):
+        if not self.pad.has_ink():
+            QMessageBox.information(self, "Nothing Drawn", "Write smoothly on the white pad first before saving.")
+            return
         _disp, sub, stem, _p, _exists = self._cells[self._selected_idx]
         try:
-            self.backend.save_base_glyph(sub, stem, self.pad.export_qimage())
+            self.backend.save_base_glyph(sub, stem, self.pad.to_qimage(scale=2))
         except Exception as exc:
-            QMessageBox.warning(self, "Nothing Drawn", str(exc))
+            QMessageBox.warning(self, "Save Failed", str(exc))
             return
+        self.pad.clear()
         self._select_cell(self._selected_idx)
         if self.on_changed:
             self.on_changed()
@@ -316,7 +320,7 @@ class CollectHandwritingView(SmoothScrollPage):
         row_sheet.addStretch(1)
         self.cal_card.body_layout.addLayout(row_sheet)
 
-        p_lbl = QLabel("2. Filled Page 1 Sheet Photo (with 4 corner alignment squares visible):")
+        p_lbl = QLabel("2. Photo of Printed / Tablet 79-Box Page 1 Sheet ONLY (must show all 4 black corner squares — do NOT upload lined notebook pages here):")
         p_lbl.setObjectName("MutedText")
         p_lbl.setWordWrap(True)
         self.cal_card.body_layout.addWidget(p_lbl)
@@ -467,7 +471,7 @@ class CollectHandwritingView(SmoothScrollPage):
         # Shared Writing PDFs & Work Photos Card (Option A Style/Variant Harvester + Conditional Option B Trainer)
         self.raw_card = CardFrame(
             "Your Handwritten PDFs & Work Photos (data/raw_assignments/)",
-            "Add PDFs or photos of your real assignments so Option A harvests extra letter/word variations & style rhythm (also used by Option B).",
+            "Upload unboxed lined notebook pages, old assignments, or Page 2 paragraphs here (NOT in Step 2 above). Option A harvests slant/spacing; Option B AI trains on them.",
             badge_text="0 FILES",
         )
 
@@ -825,6 +829,16 @@ class CollectHandwritingView(SmoothScrollPage):
             self.app.refresh_all_views()
             if rc == 0:
                 self._show_extracted_preview()
+            else:
+                QMessageBox.warning(
+                    self,
+                    "Calibration Alignment Failed",
+                    "Could not detect all 4 solid black corner alignment squares on that photo.\n\n"
+                    "Make sure Step 2 only uses a photo/image of the 79-Box Page 1 Sheet created by "
+                    "'1. Create Calibration PDF' (keep all 4 black corner squares visible).\n\n"
+                    "Freeform lined notebook photos (like handwriting_style.jpeg) or old assignments belong in "
+                    "'Your Handwritten PDFs & Work Photos (data/raw_assignments/)' below instead!",
+                )
 
         self.app.run_background_task(
             "Extract Personal Glyphs",

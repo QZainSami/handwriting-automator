@@ -1249,6 +1249,10 @@ class DrawingPadWidget(QWidget):
         painter.end()
         return img
 
+    def export_qimage(self, scale: int = 2) -> QImage:
+        """Compatibility alias for callers expecting export_qimage()."""
+        return self.to_qimage(scale=scale)
+
 
 class PenColorSwatch(QWidget):
     """Single circular ink swatch with smooth selection ring."""

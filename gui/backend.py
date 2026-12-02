@@ -25,7 +25,16 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
-APP_VERSION = "2.3.1"
+APP_VERSION = "2.3.2"
+
+OPTION_B_ROOT_FILES = {
+    "1_prepare_dataset.py",
+    "2_finetune_model.py",
+    "diffusionpen_infer.py",
+    "evaluate_option_b.py",
+    "download_weights.py",
+    "requirements.txt",
+}
 
 # Capture OS user home / AppData paths at import BEFORE any self-contained env overrides apply
 ORIGINAL_USER_HOME = Path.home()
@@ -1371,11 +1380,19 @@ class AppBackend:
     #  Cross-Platform Bootstrapping & Setup Installer
     # ==================================================================
 
-    def ensure_repo_source(self, log: Callable[[str], None]) -> bool:
+    def ensure_repo_source(self, log: Callable[[str], None], include_option_b: Optional[bool] = None) -> bool:
         core_ok = (self.workspace / "3_render_on_template.py").exists() and (self.workspace / "setup_glyphs.py").exists()
+        if include_option_b is None:
+            want_opt_b = (
+                "B" in self.config.get("active_options", [])
+                or (self.workspace / "DiffusionPen" / "diffusionpen_iam_model_path").exists()
+                or (self.workspace / "DiffusionPen" / "finetuned_diffusionpen").exists()
+            )
+        else:
+            want_opt_b = bool(include_option_b)
 
         # 1. Offline Zero-Download Bundle embedded inside PyInstaller binary.
-        # Also auto-sync updated/missing core scripts when upgrading the standalone .exe inside an existing workspace.
+        # Only provisions Option B / DiffusionPen files when Option B is enabled or being installed.
         meipass = getattr(sys, "_MEIPASS", None)
         if meipass:
             bundled = Path(meipass) / "bundled_repo"
@@ -1388,6 +1405,9 @@ class AppBackend:
                     if not src.is_file():
                         continue
                     rel = src.relative_to(bundled)
+                    if not want_opt_b:
+                        if rel.parts[0] == "DiffusionPen" or rel.as_posix() in OPTION_B_ROOT_FILES:
+                            continue
                     dest = self.workspace / rel
                     existed = dest.exists()
                     try:
@@ -1541,17 +1561,17 @@ class AppBackend:
         log: Callable[[str], None] = print,
     ) -> int:
         self._cancel_requested = False
-        if not self.ensure_repo_source(log):
+        opt = option.upper()
+        active_set = set(self.config.get("active_options", []))
+        if not self.config.get("setup_completed", False):
+            active_set = set()
+        need_opt_b = opt in ("B", "BOTH") or ("B" in active_set)
+        if not self.ensure_repo_source(log, include_option_b=need_opt_b):
             return 1
 
         venv_py = self.ensure_uv_and_venv(log)
         if not venv_py:
             return 1
-
-        opt = option.upper()
-        active_set = set(self.config.get("active_options", []))
-        if not self.config.get("setup_completed", False):
-            active_set = set()
 
         if opt in ("A", "BOTH"):
             req_a = self.workspace / "requirements_option_a.txt"

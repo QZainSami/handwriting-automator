@@ -259,6 +259,7 @@ class WelcomeSetupView(SmoothScrollPage):
         if self._selected_opt not in ("A", "B", "BOTH"):
             self._selected_opt = "A"
         self._torch_variant = self.backend.config.get("pytorch_variant", "cuda124")
+        self._b_was_unlocked = "B" in self.backend.config.get("active_options", [])
         self._build_ui()
 
     def _build_ui(self):
@@ -508,6 +509,18 @@ class WelcomeSetupView(SmoothScrollPage):
         self._selected_opt = opt
         self._refresh_card_borders()
         if apply_live:
+            b_allowed = self._b_was_unlocked or ("B" in self.backend.config.get("active_options", []))
+            if opt in ("B", "BOTH") and not b_allowed:
+                opt_lbl = "A + B" if opt == "BOTH" else opt
+                self.install_btn.setText(f"Download & Set Up Option {opt_lbl}")
+                self.install_btn.set_variant("success")
+                self.continue_btn.setText("Skip / Explore App ->")
+                self.continue_btn.set_variant("primary")
+                self.status_lbl.setText(f"Selected: Option {opt_lbl} (Download needed)")
+                self.status_lbl.setObjectName("WarnText")
+                self.status_lbl.style().unpolish(self.status_lbl)
+                self.status_lbl.style().polish(self.status_lbl)
+                return
             self.backend.config["selected_option"] = opt
             self.backend.config["pytorch_variant"] = self._torch_variant
             self.backend.config["active_options"] = ["A", "B"] if opt == "BOTH" else [opt]
@@ -549,6 +562,8 @@ class WelcomeSetupView(SmoothScrollPage):
         return f"GPU: {short[:26]}"
 
     def refresh_status(self, env: EnvStatus):
+        if env.show_option_b or env.option_b_ready:
+            self._b_was_unlocked = True
         has_accel = bool(env.has_nvidia_gpu or getattr(env, "has_accel_gpu", False))
         vendor = getattr(env, "gpu_vendor", "nvidia" if env.has_nvidia_gpu else "cpu")
         short_hw = self._compact_hw_label(env.gpu_name, has_accel, vendor=vendor)
@@ -713,13 +728,15 @@ class WelcomeSetupView(SmoothScrollPage):
         self.app.run_background_task(f"Setup Option {opt}", job, done)
 
     def _on_continue(self):
+        b_allowed = self._b_was_unlocked or ("B" in self.backend.config.get("active_options", []))
+        eff_opt = self._selected_opt if (self._selected_opt == "A" or b_allowed) else "A"
         self.backend.config["setup_completed"] = True
-        self.backend.config["selected_option"] = self._selected_opt
-        if self._selected_opt == "BOTH":
+        self.backend.config["selected_option"] = eff_opt
+        if eff_opt == "BOTH":
             self.backend.config["active_options"] = ["A", "B"]
         else:
-            self.backend.config["active_options"] = [self._selected_opt]
-            self.backend.config["last_engine"] = "diffusion" if self._selected_opt == "B" else "glyph"
+            self.backend.config["active_options"] = [eff_opt]
+            self.backend.config["last_engine"] = "diffusion" if eff_opt == "B" else "glyph"
         self.backend.save_config()
         self.app.refresh_all_views()
         self.app.show_view("collect")
