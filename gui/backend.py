@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
-APP_VERSION = "2.2.0"
+APP_VERSION = "2.3.0"
 
 # Capture OS user home / AppData paths at import BEFORE any self-contained env overrides apply
 ORIGINAL_USER_HOME = Path.home()
