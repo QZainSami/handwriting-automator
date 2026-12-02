@@ -254,6 +254,8 @@ class CollectHandwritingView(SmoothScrollPage):
         self._var_entries: list[tuple[str, str, Path]] = []
         self._ink_mode = "original"
         self._var_mode = "char"
+        self._optb_preset = "balanced"
+        self._optb_adv_open = False
         self._build_ui()
 
     def _find_default_sheet_photo(self) -> str:
@@ -300,11 +302,12 @@ class CollectHandwritingView(SmoothScrollPage):
 
         self.glyph_summary_lbl = QLabel("Glyphs: 0  |  A-Z: 0  |  a-z: 0  |  0-9: 0  |  Sym: 0  |  Words: 0")
         self.glyph_summary_lbl.setObjectName("MonoPill")
+        self.glyph_summary_lbl.setWordWrap(True)
         self.cal_card.body_layout.addWidget(self.glyph_summary_lbl)
 
         row_sheet = QHBoxLayout()
         row_sheet.setSpacing(8)
-        b_create = AnimatedButton("1. Create 2-Page Calibration PDF", "primary")
+        b_create = AnimatedButton("1. Create Calibration PDF", "primary")
         b_create.clicked.connect(self._create_calibration_sheet)
         b_open_sheet = AnimatedButton("Open Sheet PDF", "secondary")
         b_open_sheet.clicked.connect(lambda: self._open_or_warn(self.backend.workspace / "output_pages" / "Handwriting_Calibration_Sheet.pdf"))
@@ -322,7 +325,7 @@ class CollectHandwritingView(SmoothScrollPage):
         row_pick.setSpacing(8)
         self.sheet_entry = QLineEdit(self._find_default_sheet_photo())
         self.sheet_entry.setPlaceholderText("Select or drop Page 1 calibration photo...")
-        b_browse = AnimatedButton("Browse Photo...", "secondary")
+        b_browse = AnimatedButton("Browse...", "secondary")
         b_browse.clicked.connect(self._browse_sheet_photo)
         row_pick.addWidget(self.sheet_entry, 1)
         row_pick.addWidget(b_browse)
@@ -343,9 +346,9 @@ class CollectHandwritingView(SmoothScrollPage):
 
         row_act = QHBoxLayout()
         row_act.setSpacing(8)
-        b_ext = AnimatedButton("3. Extract 79 Glyphs Into Bank", "success")
+        b_ext = AnimatedButton("3. Extract 79 Glyphs", "success")
         b_ext.clicked.connect(self._extract_glyphs)
-        b_insp = AnimatedButton("Inspect / Fix Cells (79)", "primary")
+        b_insp = AnimatedButton("Fix Cells (79)", "primary")
         b_insp.clicked.connect(self._open_glyph_inspector)
         b_grid = AnimatedButton("Preview Grid", "secondary")
         b_grid.clicked.connect(self._show_extracted_preview)
@@ -357,9 +360,9 @@ class CollectHandwritingView(SmoothScrollPage):
 
         row_p2 = QHBoxLayout()
         row_p2.setSpacing(8)
-        b_p2 = AnimatedButton("Auto-Extract Words from Page 2 Photo...", "secondary")
+        b_p2 = AnimatedButton("Extract Page 2 Words...", "secondary")
         b_p2.clicked.connect(self._extract_page2_words)
-        b_spec = AnimatedButton("Visual Copy Guide PDF", "ghost")
+        b_spec = AnimatedButton("Copy Guide PDF", "ghost")
         b_spec.clicked.connect(self._generate_specimen_pdf)
         row_p2.addWidget(b_p2)
         row_p2.addWidget(b_spec)
@@ -511,17 +514,103 @@ class CollectHandwritingView(SmoothScrollPage):
         oh_l.addLayout(oh_btns)
         self.raw_card.body_layout.addWidget(self.opta_harvest_box)
 
-        # Option B Training Wrap (strictly hidden unless Option B is active!)
+        # Option B Guided Training Wrap (strictly hidden unless Option B is active!)
         self.optb_training_wrap = QFrame()
         self.optb_training_wrap.setStyleSheet("background: transparent;")
         ob_l = QVBoxLayout(self.optb_training_wrap)
-        ob_l.setContentsMargins(0, 4, 0, 0)
-        ob_l.setSpacing(8)
+        ob_l.setContentsMargins(0, 6, 0, 0)
+        ob_l.setSpacing(10)
+
+        guide_box = QFrame()
+        guide_box.setObjectName("SubPanel")
+        gl = QVBoxLayout(guide_box)
+        gl.setContentsMargins(16, 14, 16, 14)
+        gl.setSpacing(10)
+
+        g_hdr = QHBoxLayout()
+        g_hdr.setSpacing(8)
+        g_title = QLabel("Easy Guided AI Training (Option B)")
+        g_title.setObjectName("CardTitle")
+        g_hdr.addWidget(g_title)
+        g_hdr.addStretch(1)
+        self.optb_stage_badge = StatusBadge("CHECK READINESS", "cyan")
+        g_hdr.addWidget(self.optb_stage_badge)
+        gl.addLayout(g_hdr)
+
+        g_steps = QLabel(
+            "1. Drop 5-15 pages of normal handwriting above (avoid gridded boxes)  ->  "
+            "2. Pick a training speed preset  ->  3. Click one button to crop, train & auto-score."
+        )
+        g_steps.setObjectName("MutedText")
+        g_steps.setWordWrap(True)
+        gl.addWidget(g_steps)
 
         self.optb_notice = QLabel("")
         self.optb_notice.setObjectName("MonoPill")
         self.optb_notice.setWordWrap(True)
-        ob_l.addWidget(self.optb_notice)
+        gl.addWidget(self.optb_notice)
+
+        pre_lbl = QLabel("Training Mode Preset:")
+        pre_lbl.setObjectName("AccentHeading")
+        gl.addWidget(pre_lbl)
+
+        self.optb_preset_pills = SegmentedPills(
+            [
+                ("style", "Quick Style (~1m)"),
+                ("balanced", "Recommended (~8m)"),
+                ("deep", "Deep Fine-Tune (~25m)"),
+            ],
+            initial=self._optb_preset,
+        )
+        self.optb_preset_pills.selectionChanged.connect(self._on_optb_preset_changed)
+        gl.addWidget(self.optb_preset_pills)
+
+        self.optb_preset_desc = QLabel("")
+        self.optb_preset_desc.setObjectName("MutedText")
+        self.optb_preset_desc.setWordWrap(True)
+        gl.addWidget(self.optb_preset_desc)
+
+        opt_row = QHBoxLayout()
+        opt_row.setSpacing(10)
+        self.easy_clean_t = AnimatedToggle("Re-extract clean words first", True)
+        opt_row.addWidget(self.easy_clean_t)
+        opt_row.addStretch(1)
+        self.optb_hw_lbl = QLabel("Compute: Auto")
+        self.optb_hw_lbl.setObjectName("MonoPill")
+        opt_row.addWidget(self.optb_hw_lbl)
+        gl.addLayout(opt_row)
+
+        cta_row = QHBoxLayout()
+        cta_row.setSpacing(8)
+        self.optb_oneclick_btn = AnimatedButton("Prepare & Train AI (1-Click)", "orange")
+        self.optb_oneclick_btn.setMinimumHeight(38)
+        self.optb_oneclick_btn.clicked.connect(self._run_guided_training)
+        b_eval = AnimatedButton("Evaluate Quality...", "secondary")
+        b_eval.clicked.connect(self._open_eval_dialog)
+        b_words_dir = AnimatedButton("Words Folder", "ghost", compact=True)
+        b_words_dir.clicked.connect(lambda: open_path_in_os(self.backend.workspace / "data" / "processed_dataset"))
+        self.optb_adv_btn = AnimatedButton("Advanced v", "ghost", compact=True)
+        self.optb_adv_btn.clicked.connect(self._toggle_optb_advanced)
+        cta_row.addWidget(self.optb_oneclick_btn)
+        cta_row.addWidget(b_eval)
+        cta_row.addWidget(b_words_dir)
+        cta_row.addStretch(1)
+        cta_row.addWidget(self.optb_adv_btn)
+        gl.addLayout(cta_row)
+
+        self.optb_eval_lbl = QLabel("Model Quality: Not benchmarked yet — runs automatically at the end of 1-click training.")
+        self.optb_eval_lbl.setObjectName("MutedText")
+        self.optb_eval_lbl.setWordWrap(True)
+        gl.addWidget(self.optb_eval_lbl)
+        ob_l.addWidget(guide_box)
+
+        # Collapsible Advanced Panel (hidden cleanly by default for beginners)
+        self.optb_adv_wrap = QFrame()
+        self.optb_adv_wrap.setStyleSheet("background: transparent;")
+        self.optb_adv_wrap.setVisible(False)
+        adv_l = QVBoxLayout(self.optb_adv_wrap)
+        adv_l.setContentsMargins(0, 0, 0, 0)
+        adv_l.setSpacing(8)
 
         b_row = QHBoxLayout()
         b_row.setSpacing(12)
@@ -531,7 +620,7 @@ class CollectHandwritingView(SmoothScrollPage):
         pl = QVBoxLayout(prep_box)
         pl.setContentsMargins(14, 12, 14, 12)
         pl.setSpacing(8)
-        pt = QLabel("Step A: Auto-Crop & Transcribe (1_prepare_dataset.py)")
+        pt = QLabel("Expert Step A: Auto-Crop & Transcribe (1_prepare_dataset.py)")
         pt.setObjectName("CardTitle")
         pt.setWordWrap(True)
         pl.addWidget(pt)
@@ -539,7 +628,7 @@ class CollectHandwritingView(SmoothScrollPage):
         pg = QGridLayout()
         pg.setSpacing(6)
         self.writer_id_e = QLineEdit("writer_0")
-        self.prep_device_e = QLineEdit("cuda")
+        self.prep_device_e = QLineEdit("auto")
         self.block_size_e = QLineEdit("25")
         self.c_val_e = QLineEdit("12")
         self.min_len_e = QLineEdit("2")
@@ -552,12 +641,12 @@ class CollectHandwritingView(SmoothScrollPage):
         self._pair(pg, 2, 2, "Max Len:", self.max_len_e)
         pl.addLayout(pg)
 
-        self.prep_clean_t = AnimatedToggle("Clean existing processed_dataset first (--clean)", False)
+        self.prep_clean_t = AnimatedToggle("Clean existing processed_dataset first (--clean)", True)
         self.prep_demo_t = AnimatedToggle("Generate demo assignment if empty (--demo)", False)
         pl.addWidget(self.prep_clean_t)
         pl.addWidget(self.prep_demo_t)
 
-        b_prep = AnimatedButton("Run Dataset Preparation & TrOCR", "primary")
+        b_prep = AnimatedButton("Run Dataset Prep Only", "primary")
         b_prep.clicked.connect(self._run_prepare_dataset)
         pl.addWidget(b_prep, 0, Qt.AlignmentFlag.AlignLeft)
         b_row.addWidget(prep_box, 1)
@@ -567,7 +656,7 @@ class CollectHandwritingView(SmoothScrollPage):
         fl = QVBoxLayout(ft_box)
         fl.setContentsMargins(14, 12, 14, 12)
         fl.setSpacing(8)
-        ft_t = QLabel("Step B: Fine-Tune DiffusionPen (2_finetune_model.py)")
+        ft_t = QLabel("Expert Step B: Fine-Tune DiffusionPen (2_finetune_model.py)")
         ft_t.setObjectName("CardTitle")
         ft_t.setWordWrap(True)
         fl.addWidget(ft_t)
@@ -576,7 +665,7 @@ class CollectHandwritingView(SmoothScrollPage):
         fg.setSpacing(6)
         self.ft_stage_cb = QComboBox()
         self.ft_stage_cb.addItems(["all", "style_only", "diffusion_only"])
-        self.ft_device_e = QLineEdit("cuda:0")
+        self.ft_device_e = QLineEdit("auto")
         self.style_epochs_e = QLineEdit("25")
         self.style_batch_e = QLineEdit("32")
         self.diff_epochs_e = QLineEdit("150")
@@ -594,25 +683,19 @@ class CollectHandwritingView(SmoothScrollPage):
 
         ft_btns = QHBoxLayout()
         ft_btns.setSpacing(8)
-        b_ft = AnimatedButton("Start DiffusionPen Training", "orange")
+        b_ft = AnimatedButton("Run Fine-Tune Only", "orange")
         b_ft.clicked.connect(self._run_finetune)
-        b_eval = AnimatedButton("Evaluate Model Quality...", "secondary")
-        b_eval.clicked.connect(self._open_eval_dialog)
         b_dl = AnimatedButton("Open Settings", "secondary")
         b_dl.clicked.connect(lambda: self.app.show_view("settings"))
         ft_btns.addWidget(b_ft)
-        ft_btns.addWidget(b_eval)
         ft_btns.addWidget(b_dl)
         ft_btns.addStretch(1)
         fl.addLayout(ft_btns)
-
-        self.optb_eval_lbl = QLabel("Model Quality: Not benchmarked yet — click 'Evaluate Model Quality...' after training.")
-        self.optb_eval_lbl.setObjectName("MutedText")
-        self.optb_eval_lbl.setWordWrap(True)
-        fl.addWidget(self.optb_eval_lbl)
         b_row.addWidget(ft_box, 1)
 
-        ob_l.addLayout(b_row)
+        adv_l.addLayout(b_row)
+        ob_l.addWidget(self.optb_adv_wrap)
+        self._on_optb_preset_changed(self._optb_preset)
         self.raw_card.body_layout.addWidget(self.optb_training_wrap)
         lay.addWidget(self.raw_card)
         lay.addStretch(1)
@@ -863,6 +946,144 @@ class CollectHandwritingView(SmoothScrollPage):
             lambda _rc: self.app.refresh_all_views(),
         )
 
+    def _on_optb_preset_changed(self, preset: str):
+        self._optb_preset = preset
+        desc_map = {
+            "style": "Crops clean handwriting words & tunes the Style Encoder only (~1 min). Uses crisp Base IAM spelling + your pen style — best for <10 pages or laptops.",
+            "balanced": "Crops clean words, trains Style Encoder (20 epochs) + UNet (80 epochs), and auto-benchmarks (~8 min). Safely skips UNet if <180 clean words exist.",
+            "deep": "Full customization: 25 Style + 150 UNet epochs + auto-benchmark (~25 min on GPU). Upload 10-15+ unboxed handwriting pages for best spelling & style.",
+        }
+        self.optb_preset_desc.setText(desc_map.get(preset, ""))
+        if preset == "style":
+            self.ft_stage_cb.setCurrentText("style_only")
+            self.style_epochs_e.setText("25")
+        elif preset == "balanced":
+            self.ft_stage_cb.setCurrentText("all")
+            self.style_epochs_e.setText("20")
+            self.diff_epochs_e.setText("80")
+        else:
+            self.ft_stage_cb.setCurrentText("all")
+            self.style_epochs_e.setText("25")
+            self.diff_epochs_e.setText("150")
+
+    def _toggle_optb_advanced(self):
+        self._optb_adv_open = not self._optb_adv_open
+        self.optb_adv_wrap.setVisible(self._optb_adv_open)
+        self.optb_adv_btn.setText("Advanced ^" if self._optb_adv_open else "Advanced v")
+
+    def _count_clean_alpha_words(self) -> tuple[int, int]:
+        lp = self.backend.workspace / "data" / "processed_dataset" / "labels.txt"
+        clean_cnt, total_cnt = 0, 0
+        if lp.exists():
+            for ln in lp.read_text(encoding="utf-8", errors="ignore").splitlines():
+                parts = [p.strip() for p in ln.split(",", 2)]
+                if len(parts) == 3 and parts[2]:
+                    total_cnt += 1
+                    if parts[2].isalpha() and len(parts[2]) >= 4:
+                        clean_cnt += 1
+        return clean_cnt, total_cnt
+
+    def _run_guided_training(self):
+        env = self.backend.probe_environment()
+        if not env.option_b_ready:
+            if QMessageBox.question(self, "Option B Weights Needed", "DiffusionPen packages & weights are required.\nOpen Settings to download Option B?") == QMessageBox.StandardButton.Yes:
+                self.app.show_view("settings")
+            return
+
+        raw_files = self.backend.list_raw_assignment_files()
+        use_demo = False
+        if not raw_files and env.processed_words_count == 0:
+            res = QMessageBox.question(
+                self,
+                "No Handwriting Samples Uploaded",
+                "You haven't uploaded any handwriting photos/PDFs yet.\n"
+                "Generate a built-in demo page to test training, or click No to add your own handwriting first?",
+            )
+            if res != QMessageBox.StandardButton.Yes:
+                return
+            use_demo = True
+
+        preset = self._optb_preset
+        run_prep = bool(self.easy_clean_t.isChecked() or env.processed_words_count == 0 or use_demo)
+        if env.torch_cuda_ready or env.has_nvidia_gpu:
+            dev_arg = "cuda:0"
+            unet_batch = "16"
+        elif getattr(env, "torch_xpu_ready", False) or getattr(env, "gpu_vendor", "") == "intel_arc":
+            dev_arg = "xpu:0"
+            unet_batch = "8"
+        else:
+            dev_arg = "cpu"
+            unet_batch = "4"
+
+        save_name = self.ft_save_e.text().strip() or "finetuned_diffusionpen"
+        writer_id = self.writer_id_e.text().strip() or "writer_0"
+
+        def job(log):
+            if run_prep:
+                log("\n[Guided Step 1/3] Cropping & transcribing handwritten words...")
+                prep_args = [
+                    "--writer_id", writer_id,
+                    "--block_size", self.block_size_e.text().strip() or "25",
+                    "--c_val", self.c_val_e.text().strip() or "12",
+                    "--padding", "4",
+                    "--min_len", self.min_len_e.text().strip() or "2",
+                    "--max_len", self.max_len_e.text().strip() or "15",
+                    "--device", dev_arg.split(":")[0],
+                ]
+                if self.easy_clean_t.isChecked():
+                    prep_args.append("--clean")
+                if use_demo:
+                    prep_args.append("--demo")
+                rc = self.backend.run_script("1_prepare_dataset.py", prep_args, log)
+                if rc != 0:
+                    return rc
+
+            clean_w, total_w = self._count_clean_alpha_words()
+            log(f"\n[Dataset Check] {total_w} total cropped words ({clean_w} clean 4+ letter words).")
+            if total_w < 10:
+                log("[Error] Too few legible words extracted (<10). Upload clearer handwritten pages and try again.")
+                return 1
+
+            stage = "style_only" if preset == "style" else "all"
+            if preset == "balanced" and clean_w < 180:
+                log(
+                    f"[Guidance] Only {clean_w} clean 4+ letter words found (recommend 220+ for full UNet tuning). "
+                    "Running Style Encoder personalization cleanly while keeping Base IAM UNet crisp!"
+                )
+                stage = "style_only"
+
+            s_epochs = "20" if preset == "balanced" else "25"
+            d_epochs = "80" if preset == "balanced" else "150"
+            log(f"\n[Guided Step 2/3] Training Option B ({stage}, device={dev_arg})...")
+            ft_args = [
+                "--stage", stage,
+                "--style_epochs", s_epochs,
+                "--style_batch_size", "32",
+                "--diffusion_epochs", d_epochs,
+                "--batch_size", unet_batch,
+                "--device", dev_arg,
+                "--save_path", save_name,
+            ]
+            rc = self.backend.run_script("2_finetune_model.py", ft_args, log)
+            if rc != 0:
+                return rc
+
+            log("\n[Guided Step 3/3] Running TrOCR Readability & Style Benchmark...")
+            eval_args = [
+                "--samples", "8",
+                "--device", dev_arg,
+                "--save_name", save_name,
+            ]
+            return self.backend.run_script("evaluate_option_b.py", eval_args, log)
+
+        def done(rc):
+            self.backend.refresh_disk_async(self.app.trigger_refresh_from_thread)
+            self.app.refresh_all_views()
+            if rc == 0:
+                self._open_eval_dialog()
+
+        self.app.run_background_task("Guided Option B Training", job, done)
+
     def _run_prepare_dataset(self):
         env = self.backend.probe_environment()
         if not env.option_b_packages_ready or not env.weight_trocr:
@@ -981,16 +1202,37 @@ class CollectHandwritingView(SmoothScrollPage):
         if self.raw_card.badge:
             self.raw_card.badge.update_badge(f"{len(self._raw_paths)} FILE(S)", "green" if self._raw_paths else "muted")
 
-        if not env.has_nvidia_gpu:
-            self.prep_device_e.setText("cpu")
-            self.ft_device_e.setText("cpu")
+        vendor = getattr(env, "gpu_vendor", "cpu")
+        auto_dev = "cuda:0" if (env.has_nvidia_gpu or env.torch_cuda_ready) else ("xpu:0" if (vendor == "intel_arc" or getattr(env, "torch_xpu_ready", False)) else "cpu")
+        if self.prep_device_e.text().strip() in ("", "auto", "cuda", "xpu", "cpu"):
+            self.prep_device_e.setText(auto_dev.split(":")[0])
+        if self.ft_device_e.text().strip() in ("", "auto", "cuda:0", "xpu:0", "cpu"):
+            self.ft_device_e.setText(auto_dev)
 
-        if env.option_b_ready:
+        hw_mode_str = "CUDA GPU" if "cuda" in auto_dev else ("Intel Arc XPU" if "xpu" in auto_dev else "CPU Mode (Quick Style recommended)")
+        self.optb_hw_lbl.setText(f"Compute: {hw_mode_str}")
+
+        clean_w, _total_w = self._count_clean_alpha_words()
+        if not env.option_b_ready:
+            self.optb_stage_badge.update_badge("NEEDS SETUP", "yellow")
+            self.optb_notice.setText("Option B packages or weights aren't fully installed yet. Open Settings to download Option B.")
+        elif clean_w >= 220:
+            self.optb_stage_badge.update_badge("DATASET READY", "green")
             self.optb_notice.setText(
-                f"Option B Ready  |  Processed Words: {env.processed_words_count}  |  Fine-Tuned Checkpoint: {'Saved' if env.finetuned_ckpt_ready else 'Not trained yet'}"
+                f"Uploaded Files: {len(self._raw_paths)}  |  Words Ready: {env.processed_words_count} ({clean_w} clean 4+ char)  |  "
+                f"Fine-Tuned Model: {'Saved' if env.finetuned_ckpt_ready else 'Not trained yet'}"
+            )
+        elif env.processed_words_count > 0:
+            self.optb_stage_badge.update_badge("QUICK STYLE READY", "cyan")
+            self.optb_notice.setText(
+                f"Uploaded Files: {len(self._raw_paths)}  |  Words: {env.processed_words_count} ({clean_w}/220 clean for UNet)  |  "
+                "Tip: Use 'Quick Style Match' or add more unboxed handwriting pages."
             )
         else:
-            self.optb_notice.setText("Option B packages or weights aren't fully installed yet. Open Settings to download Option B.")
+            self.optb_stage_badge.update_badge("STEP 1: UPLOAD PAGES", "orange")
+            self.optb_notice.setText(
+                f"Uploaded Files: {len(self._raw_paths)}  |  No word crops yet — upload 5-15 pages above and click 'Prepare Words, Train AI & Benchmark'."
+            )
 
         ev = self.backend.read_option_b_eval()
         if ev:
@@ -1000,4 +1242,4 @@ class CollectHandwritingView(SmoothScrollPage):
                 f"OCR Readability: {float(ev.get('ocr_char_accuracy_pct', 0.0)):.1f}%  |  Style Match: {sim_s}"
             )
         else:
-            self.optb_eval_lbl.setText("Model Quality: Not benchmarked yet — click 'Evaluate Model Quality...' after training.")
+            self.optb_eval_lbl.setText("Model Quality: Not benchmarked yet — auto-runs after 1-click training, or click 'Evaluate Model Quality...'.")

@@ -33,7 +33,25 @@ from torchvision.utils import save_image
 from torch.nn import DataParallel
 from transformers import CanineModel, CanineTokenizer
 
-torch.cuda.empty_cache()
+if torch.cuda.is_available():
+    torch.cuda.empty_cache()
+
+
+class _SingleDeviceProxy(nn.Module):
+    """Lightweight .module wrapper matching DataParallel attribute paths on XPU or CPU."""
+
+    def __init__(self, mod: nn.Module):
+        super().__init__()
+        self.module = mod
+
+    def forward(self, *args, **kwargs):
+        return self.module(*args, **kwargs)
+
+
+def _wrap_device_module(mod: nn.Module, dev_str: str, device_ids: list) -> nn.Module:
+    if str(dev_str).startswith("cuda") and torch.cuda.is_available():
+        return DataParallel(mod, device_ids=device_ids)
+    return _SingleDeviceProxy(mod)
 OUTPUT_MAX_LEN = 95 #+ 2  # <GO>+groundtruth+<END>
 IMG_WIDTH = 256
 IMG_HEIGHT = 64
@@ -721,20 +739,34 @@ def main():
         vocab_size = len(character_classes)
     print('Vocab size: ', vocab_size)
     
+    req_dev = str(getattr(args, 'device', 'auto') or 'auto').strip().lower()
+    has_cuda = torch.cuda.is_available()
+    has_xpu = bool(getattr(torch, 'xpu', None) and torch.xpu.is_available())
+    if req_dev == 'auto':
+        args.device = 'cuda:0' if has_cuda else ('xpu:0' if has_xpu else 'cpu')
+    elif req_dev.startswith('cuda') and not has_cuda:
+        args.device = 'xpu:0' if has_xpu else 'cpu'
+    elif req_dev.startswith('xpu') and not has_xpu:
+        args.device = 'cuda:0' if has_cuda else 'cpu'
+
     if args.dataparallel==True:
         device_ids = [3,4]
         print('using dataparallel with device:', device_ids)
     else:
-        idx = int(''.join(filter(str.isdigit, args.device)))
-        device_ids = [idx]
+        digits = ''.join(filter(str.isdigit, str(args.device)))
+        device_ids = [int(digits)] if digits else [0]
     #unet = unet.to(args.device)
 
     if args.model_name == 'diffusionpen':
         tokenizer = CanineTokenizer.from_pretrained("google/canine-c")
         text_encoder = CanineModel.from_pretrained("google/canine-c")
-        text_encoder = nn.DataParallel(text_encoder, device_ids=device_ids)
+        text_encoder = _wrap_device_module(text_encoder, args.device, device_ids)
         text_encoder = text_encoder.to(args.device)
-        
+        # Keep pretrained Canine character embeddings frozen during small-dataset fine-tuning
+        # so English character-to-stroke mapping never collapses.
+        text_encoder.requires_grad_(False)
+        text_encoder.eval()
+
     else:
         tokenizer = CanineTokenizer.from_pretrained("google/canine-c")
         text_encoder = None
@@ -742,13 +774,13 @@ def main():
     if args.unet=='unet_latent':
         unet = UNetModel(image_size = args.img_size, in_channels=args.channels, model_channels=args.emb_dim, out_channels=args.channels, num_res_blocks=args.num_res_blocks, attention_resolutions=(1,1), channel_mult=(1, 1), num_heads=args.num_heads, num_classes=style_classes, context_dim=args.emb_dim, vocab_size=vocab_size, text_encoder=text_encoder, args=args)#.to(args.device)
     
-    unet = DataParallel(unet, device_ids=device_ids)
+    unet = _wrap_device_module(unet, args.device, device_ids)
     unet = unet.to(args.device)
     
     #print('unet parameters')
     #print('unet', sum(p.numel() for p in unet.parameters() if p.requires_grad))
     
-    optimizer = optim.AdamW(unet.parameters(), lr=0.0001)
+    optimizer = optim.AdamW([p for p in unet.parameters() if p.requires_grad], lr=0.0001)
     lr_scheduler = None 
 
     mse_loss = nn.MSELoss()
@@ -782,7 +814,7 @@ def main():
     if args.latent==True:
         print('VAE is true')
         vae = AutoencoderKL.from_pretrained(args.stable_dif_path, subfolder="vae")
-        vae = DataParallel(vae, device_ids=device_ids)
+        vae = _wrap_device_module(vae, args.device, device_ids)
         vae = vae.to(args.device)
         # Freeze vae and text_encoder
         vae.requires_grad_(False)
@@ -801,7 +833,7 @@ def main():
     state_dict = {k: v for k, v in state_dict.items() if k in model_dict and model_dict[k].shape == v.shape}
     model_dict.update(state_dict)
     feature_extractor.load_state_dict(model_dict)
-    feature_extractor = DataParallel(feature_extractor, device_ids=device_ids)
+    feature_extractor = _wrap_device_module(feature_extractor, args.device, device_ids)
     feature_extractor = feature_extractor.to(args.device)
     feature_extractor.requires_grad_(False)
     feature_extractor.eval()

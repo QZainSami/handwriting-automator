@@ -2036,6 +2036,7 @@ def render_live_preview_strip(
     scanner_mode: bool = False,
     r_style: str = "mix",
     engine_mode: str = "glyph",
+    ckpt_mode: str = "auto",
 ) -> Optional[Image.Image]:
     """
     Fast (<150ms) single-strip 2-line preview rendered directly onto the user's real blank template crop.
@@ -2074,9 +2075,9 @@ def render_live_preview_strip(
     if engine_mode == "diffusion":
         try:
             from diffusionpen_infer import DiffusionPenWordSynthesizer
-            ok, _ = DiffusionPenWordSynthesizer.probe(ws)
+            ok, _ = DiffusionPenWordSynthesizer.probe(ws, ckpt_mode=ckpt_mode)
             if ok:
-                diff_synth = DiffusionPenWordSynthesizer(ws)
+                diff_synth = DiffusionPenWordSynthesizer(ws, ckpt_mode=ckpt_mode)
         except Exception:
             diff_synth = None
 
@@ -2167,6 +2168,8 @@ def parse_args():
                         help="Optional separate heading ink color preset or #RRGGBB (blank = match body --pen_color)")
     parser.add_argument("--engine", type=str, default="glyph", choices=["glyph", "diffusion", "auto"],
                         help="Word synthesis engine: glyph (Option A fast), diffusion (Option B DiffusionPen), or auto")
+    parser.add_argument("--ckpt_mode", type=str, default="auto", choices=["auto", "iam", "finetuned"],
+                        help="Option B checkpoint policy: auto (verified legible), iam (base IAM + 5-shot style), or finetuned")
     parser.add_argument("--cap_scale", type=float, default=1.0,
                         help="Multiplier for letter cap height (default: 1.0, range ~0.75-1.35)")
     parser.add_argument("--word_spacing_scale", type=float, default=1.0,
@@ -2205,6 +2208,7 @@ def main():
             scanner_mode=args.scanner_mode,
             r_style=args.r_style,
             engine_mode=args.engine,
+            ckpt_mode=args.ckpt_mode,
         )
         out_p = Path(args.preview_out or (OUTPUT_DIR / "live_preview_strip.png"))
         if not out_p.is_absolute():
@@ -2328,10 +2332,10 @@ def main():
     if args.engine in ("diffusion", "auto"):
         try:
             from diffusionpen_infer import DiffusionPenWordSynthesizer
-            ok_dp, dp_msg = DiffusionPenWordSynthesizer.probe(SCRIPT_DIR)
+            ok_dp, dp_msg = DiffusionPenWordSynthesizer.probe(SCRIPT_DIR, ckpt_mode=args.ckpt_mode)
             if ok_dp:
-                diff_synth = DiffusionPenWordSynthesizer(SCRIPT_DIR)
-                print(f"[Option B] DiffusionPen neural engine active: {dp_msg}")
+                diff_synth = DiffusionPenWordSynthesizer(SCRIPT_DIR, ckpt_mode=args.ckpt_mode)
+                print(f"[Option B] DiffusionPen neural engine active: {dp_msg} (mode={args.ckpt_mode})")
             else:
                 print(f"[Notice] DiffusionPen weights not ready ({dp_msg}); falling back to Option A glyphs.")
         except Exception as exc:

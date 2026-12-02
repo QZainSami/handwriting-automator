@@ -117,7 +117,7 @@ class OptionBEvalDialog(QDialog):
         ctrl.addWidget(self.samples_cb)
 
         self.device_cb = QComboBox()
-        self.device_cb.addItems(["auto", "cuda:0", "cpu"])
+        self.device_cb.addItems(["auto", "cuda:0", "xpu:0", "cpu"])
         ctrl.addWidget(self.device_cb)
 
         self.run_btn = AnimatedButton("Run Live Benchmark", "success")
@@ -161,7 +161,8 @@ class OptionBEvalDialog(QDialog):
             self.epoch_img_cb.setCurrentIndex(len(self._epoch_imgs) - 1)
         self.epoch_img_cb.blockSignals(False)
 
-        if not env.has_nvidia_gpu and self.device_cb.currentText() == "auto":
+        has_accel = bool(env.has_nvidia_gpu or getattr(env, "has_accel_gpu", False))
+        if not has_accel and self.device_cb.currentText() == "auto":
             idx = self.device_cb.findText("cpu")
             if idx >= 0:
                 self.device_cb.setCurrentIndex(idx)

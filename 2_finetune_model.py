@@ -184,15 +184,33 @@ def parse_args():
                         help="Number of epochs for Stage 2 DiffusionPen fine-tuning (default: 150)")
     parser.add_argument("--batch_size", type=int, default=16,
                         help="Batch size for Stage 2 DiffusionPen (16 or 32 for 24GB VRAM)")
-    parser.add_argument("--device", type=str, default="cuda:0",
-                        help="Torch device for training (e.g. cuda:0)")
+    parser.add_argument("--device", type=str, default="auto",
+                        help="Torch device for training (auto, cuda:0, xpu:0, or cpu)")
     parser.add_argument("--save_path", type=str, default="finetuned_diffusionpen",
                         help="Folder inside DiffusionPen to save fine-tuned checkpoints")
     return parser.parse_args()
 
 
+def _resolve_train_device(req: str) -> str:
+    r = str(req or "auto").strip().lower()
+    try:
+        import torch
+        has_cuda = torch.cuda.is_available()
+        has_xpu = bool(getattr(torch, "xpu", None) and torch.xpu.is_available())
+        if r == "auto":
+            return "cuda:0" if has_cuda else ("xpu:0" if has_xpu else "cpu")
+        if r.startswith("cuda") and not has_cuda:
+            return "xpu:0" if has_xpu else "cpu"
+        if r.startswith("xpu") and not has_xpu:
+            return "cuda:0" if has_cuda else "cpu"
+    except Exception:
+        pass
+    return req or "cpu"
+
+
 def main():
     args = parse_args()
+    args.device = _resolve_train_device(args.device)
     dataset_path = (SCRIPT_DIR / args.dataset_dir).resolve()
     
     if not check_dataset_exists(dataset_path):

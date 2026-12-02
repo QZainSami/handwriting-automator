@@ -160,7 +160,11 @@ def resolve_workspace_root() -> Path:
     return app_root
 
 
-def build_contained_env(workspace: Path, base_env: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+def build_contained_env(
+    workspace: Path,
+    base_env: Optional[Dict[str, str]] = None,
+    include_userprofile: bool = True,
+) -> Dict[str, str]:
     """Build environment variables keeping ALL caches, uv/pip wheels, Python & temp inside workspace/.cache."""
     ws = Path(workspace).resolve()
     c = ws / ".cache"
@@ -219,20 +223,23 @@ def build_contained_env(workspace: Path, base_env: Optional[Dict[str, str]] = No
         "TMP": str(tmp_dir),
         "TMPDIR": str(tmp_dir),
         "HOME": str(home_dir),
-        "USERPROFILE": str(home_dir),
         "PYTHONPYCACHEPREFIX": str(c / "pycache"),
     })
-    if sys.platform == "win32":
-        drv, tail = os.path.splitdrive(str(home_dir))
-        if drv:
-            env["HOMEDRIVE"] = drv
-            env["HOMEPATH"] = tail or "\\"
+    if include_userprofile:
+        # Subprocesses stay sandboxed inside workspace/.cache/home; the GUI process keeps
+        # native USERPROFILE so Windows QFileDialog shows Desktop, Downloads, and Documents.
+        env["USERPROFILE"] = str(home_dir)
+        if sys.platform == "win32":
+            drv, tail = os.path.splitdrive(str(home_dir))
+            if drv:
+                env["HOMEDRIVE"] = drv
+                env["HOMEPATH"] = tail or "\\"
     return env
 
 
 def apply_contained_env(workspace: Path):
     """Apply contained cache/temp env vars to the current running desktop process."""
-    env = build_contained_env(workspace, os.environ)
+    env = build_contained_env(workspace, os.environ, include_userprofile=False)
     os.environ.update(env)
     tmp_dir = str(Path(workspace).resolve() / ".cache" / "tmp")
     tempfile.tempdir = tmp_dir
@@ -350,8 +357,11 @@ class EnvStatus:
     uv_path: Optional[Path] = None
     system_python: Optional[Path] = None
     gpu_name: str = "Detecting hardware..."
+    gpu_vendor: str = "cpu"
     has_nvidia_gpu: bool = False
+    has_accel_gpu: bool = False
     torch_cuda_ready: bool = False
+    torch_xpu_ready: bool = False
     option_a_modules: Dict[str, bool] = field(default_factory=dict)
     option_b_modules: Dict[str, bool] = field(default_factory=dict)
     weight_diffusionpen: bool = False
@@ -369,6 +379,18 @@ class EnvStatus:
     c_drive_cache_bytes: int = 0
     free_drive_bytes: int = 0
     active_options: List[str] = field(default_factory=lambda: ["A"])
+
+    @property
+    def torch_accel_ready(self) -> bool:
+        return bool(self.torch_cuda_ready or self.torch_xpu_ready)
+
+    @property
+    def recommended_pytorch_variant(self) -> str:
+        if self.gpu_vendor == "nvidia":
+            return "cuda124"
+        if self.gpu_vendor == "intel_arc":
+            return "xpu"
+        return "cpu"
 
     @property
     def option_a_ready(self) -> bool:
@@ -415,8 +437,11 @@ class AppBackend:
 
         self._gpu_probed = False
         self._cached_has_gpu = bool(self.config.get("_cached_has_gpu", False))
+        self._cached_has_accel = bool(self.config.get("_cached_has_accel", self._cached_has_gpu))
+        self._cached_gpu_vendor = str(self.config.get("_cached_gpu_vendor", "nvidia" if self._cached_has_gpu else "cpu"))
         self._cached_gpu_name = str(self.config.get("_cached_gpu_name", "Checking hardware..."))
         self._cached_torch_cuda = bool(self.config.get("_cached_torch_cuda", False))
+        self._cached_torch_xpu = bool(self.config.get("_cached_torch_xpu", False))
         self._cached_disk = DiskUsageInfo()
         self._cached_c_caches: dict = {
             "hf_models": [],
@@ -551,6 +576,7 @@ class AppBackend:
             "last_heading_pen_mode": "same",
             "last_heading_pen_color": "black",
             "last_engine": "glyph",
+            "last_option_b_ckpt": "auto",
             "last_cap_scale": 1.0,
             "last_spacing_scale": 1.0,
             "last_ink_opacity": 1.0,
@@ -616,12 +642,23 @@ class AppBackend:
             return local_uv
         return None
 
-    def detect_nvidia_gpu(self) -> tuple[bool, str]:
-        smi = shutil.which("nvidia-smi")
-        if smi:
+    def detect_gpu_hardware(self) -> tuple[bool, bool, str, str]:
+        """
+        Detect NVIDIA (CUDA), Intel Arc (XPU), Intel integrated, or AMD GPUs cleanly.
+        Returns (has_nvidia, has_accel_gpu, display_name, vendor).
+        """
+        smi_candidates = [shutil.which("nvidia-smi")]
+        if sys.platform == "win32":
+            smi_candidates.extend([
+                os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "nvidia-smi.exe"),
+                os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "NVIDIA Corporation", "NVSMI", "nvidia-smi.exe"),
+            ])
+        for smi in smi_candidates:
+            if not smi or not Path(smi).exists():
+                continue
             try:
                 res = subprocess.run(
-                    [smi, "--query-gpu=name,memory.total", "--format=csv,noheader"],
+                    [str(smi), "--query-gpu=name,memory.total", "--format=csv,noheader"],
                     capture_output=True,
                     text=True,
                     timeout=4,
@@ -631,10 +668,129 @@ class AppBackend:
                     line = res.stdout.strip().splitlines()[0].strip()
                     if not line.upper().startswith("NVIDIA"):
                         line = f"NVIDIA {line}"
-                    return True, line
+                    return True, True, line, "nvidia"
             except Exception:
                 pass
-        return False, "CPU Only (No NVIDIA GPU detected)"
+
+        # Fallback to OS adapter enumeration (catches Intel Arc, AMD Radeon, integrated GPUs, or driverless NVIDIA)
+        names: list[str] = []
+        if sys.platform == "win32":
+            # 1. Instant zero-subprocess Registry lookup of Display Class drivers (works even in locked-down/Win11 hosts)
+            try:
+                import winreg
+
+                reg_cls = winreg.OpenKey(
+                    winreg.HKEY_LOCAL_MACHINE,
+                    r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}",
+                )
+                idx = 0
+                while True:
+                    try:
+                        sub = winreg.EnumKey(reg_cls, idx)
+                        idx += 1
+                        if not sub.isdigit():
+                            continue
+                        with winreg.OpenKey(reg_cls, sub) as sk:
+                            for valname in ("DriverDesc", "HardwareInformation.AdapterString"):
+                                try:
+                                    raw_v, _ = winreg.QueryValueEx(sk, valname)
+                                    if isinstance(raw_v, bytes):
+                                        raw_v = raw_v.decode("utf-16-le", errors="ignore").split("\x00")[0]
+                                    if isinstance(raw_v, str) and raw_v.strip():
+                                        names.append(raw_v.strip())
+                                        break
+                                except OSError:
+                                    pass
+                    except OSError:
+                        break
+            except Exception:
+                pass
+
+            ps = shutil.which("powershell") or shutil.which("pwsh")
+            if not ps:
+                ps_def = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+                if Path(ps_def).exists():
+                    ps = ps_def
+            if not names and ps:
+                try:
+                    res = subprocess.run(
+                        [
+                            ps,
+                            "-NoProfile",
+                            "-NonInteractive",
+                            "-Command",
+                            "Get-CimInstance Win32_VideoController | ForEach-Object { $_.Name }",
+                        ],
+                        capture_output=True,
+                        text=True,
+                        timeout=4,
+                        creationflags=_no_window_flags(),
+                    )
+                    if res.returncode == 0:
+                        names.extend(ln.strip() for ln in res.stdout.splitlines() if ln.strip())
+                except Exception:
+                    pass
+            if not names:
+                try:
+                    res = subprocess.run(
+                        ["wmic", "path", "win32_VideoController", "get", "Name"],
+                        capture_output=True,
+                        text=True,
+                        timeout=4,
+                        creationflags=_no_window_flags(),
+                    )
+                    if res.returncode == 0:
+                        names.extend(ln.strip() for ln in res.stdout.splitlines() if ln.strip() and ln.strip().lower() != "name")
+                except Exception:
+                    pass
+        else:
+            lspci = shutil.which("lspci")
+            if lspci:
+                try:
+                    res = subprocess.run([lspci], capture_output=True, text=True, timeout=4)
+                    if res.returncode == 0:
+                        for ln in res.stdout.splitlines():
+                            low = ln.lower()
+                            if any(k in low for k in ("vga compatible", "3d controller", "display controller")):
+                                names.append(ln.split(":", 2)[-1].strip())
+                except Exception:
+                    pass
+
+        filtered = [
+            n for n in names
+            if not any(skip in n.lower() for skip in ("microsoft basic", "remote display", "virtual", "parsec", "citrix"))
+        ]
+        if filtered:
+            # Prefer discrete/AI-capable adapters if multiple exist
+            def _rank(n: str) -> int:
+                up = n.upper()
+                if "NVIDIA" in up:
+                    return 4
+                if "ARC" in up:
+                    return 3
+                if "AMD" in up or "RADEON" in up:
+                    return 2
+                if "INTEL" in up:
+                    return 1
+                return 0
+
+            best = max(filtered, key=_rank)
+            up = best.upper()
+            if "NVIDIA" in up:
+                return True, True, f"{best} (CUDA Driver check)", "nvidia"
+            if "ARC" in up:
+                return False, True, f"{best} (Intel XPU)", "intel_arc"
+            if "AMD" in up or "RADEON" in up:
+                return False, False, f"{best} (CPU fallback)", "amd"
+            if "INTEL" in up:
+                return False, False, f"{best} (Integrated)", "intel_igpu"
+            return False, False, best, "other"
+
+        return False, False, "CPU Only (No discrete GPU detected)", "cpu"
+
+    def detect_nvidia_gpu(self) -> tuple[bool, str]:
+        has_nv, _has_acc, label, _vendor = self.detect_gpu_hardware()
+        return has_nv, label
 
     def compute_disk_usage(self) -> DiskUsageInfo:
         info = DiskUsageInfo()
@@ -694,8 +850,9 @@ class AppBackend:
 
     def refresh_hardware_async(self, on_done: Optional[Callable[[], None]] = None, with_disk: bool = False):
         def worker():
-            has_gpu, gpu_label = self.detect_nvidia_gpu()
+            has_nv, has_accel, gpu_label, gpu_vendor = self.detect_gpu_hardware()
             torch_cuda = False
+            torch_xpu = False
             venv_py = self.find_venv_python()
             if venv_py and venv_py.exists():
                 mods = _fast_check_modules(venv_py, {"torch": "torch"})
@@ -703,29 +860,43 @@ class AppBackend:
                     sp = _site_packages_dir(venv_py)
                     try:
                         res = subprocess.run(
-                            [str(venv_py), "-c", "import torch; print('1' if torch.cuda.is_available() else '0')"],
+                            [
+                                str(venv_py),
+                                "-c",
+                                "import torch; c=int(torch.cuda.is_available()); x=int(bool(getattr(torch,'xpu',None) and torch.xpu.is_available())); print(f'{c},{x}')",
+                            ],
                             capture_output=True,
                             text=True,
                             timeout=12,
                             creationflags=_no_window_flags(),
                         )
-                        if res.returncode == 0:
-                            torch_cuda = res.stdout.strip().endswith("1")
+                        if res.returncode == 0 and "," in res.stdout:
+                            parts = res.stdout.strip().splitlines()[-1].split(",")
+                            torch_cuda = parts[0].strip() == "1"
+                            torch_xpu = parts[1].strip() == "1"
                     except Exception:
                         pass
-                    if not torch_cuda and sp and any(sp.glob("torch-*+cu*.dist-info")) and has_gpu:
+                    if not torch_cuda and sp and any(sp.glob("torch-*+cu*.dist-info")) and has_nv:
                         torch_cuda = True
+                    if not torch_xpu and sp and any(sp.glob("torch-*+xpu*.dist-info")) and gpu_vendor == "intel_arc":
+                        torch_xpu = True
 
             if with_disk:
                 self.compute_disk_usage()
 
             self._gpu_probed = True
-            self._cached_has_gpu = has_gpu
+            self._cached_has_gpu = has_nv
+            self._cached_has_accel = has_accel
+            self._cached_gpu_vendor = gpu_vendor
             self._cached_gpu_name = gpu_label
             self._cached_torch_cuda = torch_cuda
-            self.config["_cached_has_gpu"] = has_gpu
+            self._cached_torch_xpu = torch_xpu
+            self.config["_cached_has_gpu"] = has_nv
+            self.config["_cached_has_accel"] = has_accel
+            self.config["_cached_gpu_vendor"] = gpu_vendor
             self.config["_cached_gpu_name"] = gpu_label
             self.config["_cached_torch_cuda"] = torch_cuda
+            self.config["_cached_torch_xpu"] = torch_xpu
             self.save_config()
             if on_done:
                 on_done()
@@ -751,8 +922,11 @@ class AppBackend:
         status.system_python = Path(sys_py) if sys_py else None
 
         status.has_nvidia_gpu = self._cached_has_gpu
+        status.has_accel_gpu = self._cached_has_accel
+        status.gpu_vendor = self._cached_gpu_vendor
         status.gpu_name = self._cached_gpu_name
         status.torch_cuda_ready = self._cached_torch_cuda
+        status.torch_xpu_ready = self._cached_torch_xpu
 
         status.option_a_modules = _fast_check_modules(status.venv_python, OPTION_A_IMPORTS)
         status.option_b_modules = _fast_check_modules(status.venv_python, OPTION_B_IMPORTS)
@@ -1365,6 +1539,18 @@ class AppBackend:
                     rc = self._pip_install(
                         venv_py,
                         ["torch", "torchvision", "--index-url", "https://download.pytorch.org/whl/cu124"],
+                        log,
+                    )
+                elif pytorch_variant == "xpu":
+                    rc = self._pip_install(
+                        venv_py,
+                        ["torch", "torchvision", "--index-url", "https://download.pytorch.org/whl/xpu"],
+                        log,
+                    )
+                elif pytorch_variant == "cpu":
+                    rc = self._pip_install(
+                        venv_py,
+                        ["torch", "torchvision", "--index-url", "https://download.pytorch.org/whl/cpu"],
                         log,
                     )
                 else:

@@ -432,20 +432,41 @@ class HandwritingAutomatorWindow(QMainWindow):
         self.sb_glyphs.setText(f"{env.total_glyphs} glyphs · {env.custom_word_count} custom words")
         self.sb_gpu.setText(f"{env.gpu_name}")
 
-        # Engine status header & dot
-        if env.show_option_a and env.show_option_b:
-            ok = env.option_a_ready and env.option_b_ready
-            self.sb_engine_title.setText("Dual Engine Suite")
-            self.sb_engine_dot.setStyleSheet(f"background-color: {Palette.GREEN if ok else Palette.YELLOW}; border-radius: 3px;")
-            self.topbar_opt_pill.update_badge("Option A + B Active" if ok else "Option A + B Selected", "purple" if ok else "yellow")
-        elif env.show_option_b:
+        # Engine status header & dot (syncs live with Setup choice & Dual-Suite Render Studio toggle)
+        last_eng = str(self.backend.config.get("last_engine", "glyph")).lower()
+        if env.show_option_b and not env.show_option_a:
+            using_opt_b = True
+        elif env.show_option_a and env.show_option_b and env.option_b_ready:
+            using_opt_b = (last_eng == "diffusion")
+        else:
+            using_opt_b = False
+
+        if using_opt_b:
             self.sb_engine_title.setText("DiffusionPen Engine")
-            self.sb_engine_dot.setStyleSheet(f"background-color: {Palette.GREEN if env.option_b_ready else Palette.ORANGE}; border-radius: 3px;")
-            self.topbar_opt_pill.update_badge("Option B Active" if env.option_b_ready else "Option B Selected", "orange" if env.option_b_ready else "yellow")
+            self.sb_engine_dot.setStyleSheet(
+                f"background-color: {Palette.GREEN if env.option_b_ready else Palette.ORANGE}; border-radius: 3px;"
+            )
+            self.topbar_opt_pill.update_badge(
+                "Option B Active" if env.option_b_ready else "Option B Selected",
+                "orange" if env.option_b_ready else "yellow",
+            )
+            self.topbar_opt_pill.setToolTip(
+                "Active Word Synthesis Engine: Option B (DiffusionPen AI)"
+                + (" — Dual Suite (Option A + B) enabled" if env.show_option_a else "")
+            )
         else:
             self.sb_engine_title.setText("Personal Glyph Engine")
-            self.sb_engine_dot.setStyleSheet(f"background-color: {Palette.GREEN if env.option_a_ready else Palette.YELLOW}; border-radius: 3px;")
-            self.topbar_opt_pill.update_badge("Option A Active" if env.option_a_ready else "Option A Selected", "cyan" if env.option_a_ready else "yellow")
+            self.sb_engine_dot.setStyleSheet(
+                f"background-color: {Palette.GREEN if env.option_a_ready else Palette.YELLOW}; border-radius: 3px;"
+            )
+            self.topbar_opt_pill.update_badge(
+                "Option A Active" if env.option_a_ready else "Option A Selected",
+                "cyan" if env.option_a_ready else "yellow",
+            )
+            self.topbar_opt_pill.setToolTip(
+                "Active Word Synthesis Engine: Option A (Personal Glyphs)"
+                + (" — Dual Suite (Option A + B) enabled" if (env.show_option_a and env.show_option_b and env.option_b_ready) else "")
+            )
 
         # Count pills in sidebar (just like reference image)
         self.nav_rail.set_count("collect", str(env.total_glyphs) if env.total_glyphs > 0 else "")

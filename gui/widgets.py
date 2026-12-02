@@ -16,6 +16,7 @@ from PySide6.QtCore import (
     QEvent,
     QObject,
     QPoint,
+    QPointF,
     QPropertyAnimation,
     QRectF,
     Qt,
@@ -550,13 +551,14 @@ class SmoothScrollPage(QScrollArea):
         self.setWidget(self.container)
 
     def _sync_viewport_width(self):
-        vw = self.viewport().width()
-        if vw > 180:
-            self.container.setMaximumWidth(vw)
+        # Never cap container.maximumWidth to an earlier windowed width, otherwise
+        # maximizing/fullscreen leaves a black empty strip on the right side.
+        self.container.setMaximumWidth(16777215)
 
     def showEvent(self, event):
         super().showEvent(event)
         self._sync_viewport_width()
+        QTimer.singleShot(0, self._sync_viewport_width)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -583,6 +585,9 @@ class AnimatedStackedWidget(QStackedWidget):
         w = self.currentWidget()
         if w is None:
             return
+        if hasattr(w, "_sync_viewport_width"):
+            w._sync_viewport_width()
+        w.updateGeometry()
 
         effect = QGraphicsOpacityEffect(w)
         w.setGraphicsEffect(effect)
@@ -597,6 +602,8 @@ class AnimatedStackedWidget(QStackedWidget):
         def cleanup():
             if w is not None:
                 w.setGraphicsEffect(None)
+                if hasattr(w, "_sync_viewport_width"):
+                    w._sync_viewport_width()
             self._effect = None
             self._anim = None
 
@@ -606,22 +613,30 @@ class AnimatedStackedWidget(QStackedWidget):
 
 
 class _RoundedImageCanvas(QWidget):
-    """Draws an EXIF-oriented QPixmap clipped to smooth rounded corners."""
+    """Interactive EXIF-oriented QPixmap viewer with direct mouse-wheel zoom and drag-to-pan."""
 
-    clicked = Signal()
+    zoomChanged = Signal(float)
 
     def __init__(self, empty_msg: str = "No preview available yet.", parent=None):
         super().__init__(parent)
         self._empty_msg = empty_msg
         self._pixmap: Optional[QPixmap] = None
         self._path: Optional[Path] = None
-        self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self._zoom: float = 1.0
+        self._pan: QPointF = QPointF(0.0, 0.0)
+        self._dragging: bool = False
+        self._last_pos: Optional[QPointF] = None
+        self.setMouseTracking(True)
         self.setMinimumHeight(240)
 
     def set_empty(self, msg: str):
         self._pixmap = None
         self._path = None
+        self._zoom = 1.0
+        self._pan = QPointF(0.0, 0.0)
         self._empty_msg = msg
+        self.setCursor(QCursor(Qt.CursorShape.ArrowCursor))
+        self.zoomChanged.emit(1.0)
         self.update()
 
     def set_image(self, path: Path):
@@ -635,14 +650,155 @@ class _RoundedImageCanvas(QWidget):
         if img.isNull():
             self.set_empty(f"Unable to decode {p.name}")
             return
+        same_path = self._path is not None and self._path == p
         self._path = p
         self._pixmap = QPixmap.fromImage(img)
+        if not same_path:
+            self._zoom = 1.0
+            self._pan = QPointF(0.0, 0.0)
+        self._clamp_pan()
+        self._update_cursor()
+        self.zoomChanged.emit(self._zoom)
         self.update()
 
+    def reset_zoom(self):
+        self._zoom = 1.0
+        self._pan = QPointF(0.0, 0.0)
+        self._update_cursor()
+        self.zoomChanged.emit(1.0)
+        self.update()
+
+    def step_zoom(self, factor: float):
+        if self._pixmap is None or self._pixmap.isNull():
+            return
+        inner = self._inner_rect()
+        self._apply_zoom(self._zoom * factor, anchor=inner.center())
+
+    def zoom_factor(self) -> float:
+        return self._zoom
+
+    def _inner_rect(self) -> QRectF:
+        return QRectF(self.rect()).adjusted(9, 9, -9, -9)
+
+    def _fit_size(self, inner: QRectF) -> tuple[float, float]:
+        if self._pixmap is None or self._pixmap.isNull() or inner.width() <= 4 or inner.height() <= 4:
+            return 1.0, 1.0
+        pw = float(max(1, self._pixmap.width()))
+        ph = float(max(1, self._pixmap.height()))
+        sc = min(inner.width() / pw, inner.height() / ph)
+        return pw * sc, ph * sc
+
+    def _clamp_pan(self):
+        if self._zoom <= 1.001:
+            self._zoom = 1.0
+            self._pan = QPointF(0.0, 0.0)
+            return
+        inner = self._inner_rect()
+        bw, bh = self._fit_size(inner)
+        dw, dh = bw * self._zoom, bh * self._zoom
+        max_x = max(0.0, (dw - inner.width()) / 2.0)
+        max_y = max(0.0, (dh - inner.height()) / 2.0)
+        self._pan = QPointF(
+            max(-max_x, min(max_x, self._pan.x())),
+            max(-max_y, min(max_y, self._pan.y())),
+        )
+
+    def _update_cursor(self):
+        if self._dragging:
+            self.setCursor(QCursor(Qt.CursorShape.ClosedHandCursor))
+        elif self._pixmap is not None and self._zoom > 1.01:
+            self.setCursor(QCursor(Qt.CursorShape.OpenHandCursor))
+        else:
+            self.setCursor(QCursor(Qt.CursorShape.ArrowCursor))
+
+    def _apply_zoom(self, new_zoom: float, anchor: Optional[QPointF] = None):
+        if self._pixmap is None or self._pixmap.isNull():
+            return
+        new_z = max(1.0, min(6.0, float(new_zoom)))
+        if abs(new_z - self._zoom) < 1e-4:
+            return
+        inner = self._inner_rect()
+        if new_z <= 1.001:
+            self.reset_zoom()
+            return
+        bw, bh = self._fit_size(inner)
+        old_dw, old_dh = bw * self._zoom, bh * self._zoom
+        new_dw, new_dh = bw * new_z, bh * new_z
+        cx, cy = inner.center().x(), inner.center().y()
+        ax = anchor.x() if anchor is not None else cx
+        ay = anchor.y() if anchor is not None else cy
+
+        # Preserve pixel under cursor during inline scroll zoom
+        old_tx = cx - old_dw / 2.0 + self._pan.x()
+        old_ty = cy - old_dh / 2.0 + self._pan.y()
+        u = (ax - old_tx) / max(1.0, old_dw)
+        v = (ay - old_ty) / max(1.0, old_dh)
+        u = max(0.0, min(1.0, u))
+        v = max(0.0, min(1.0, v))
+        new_tx = ax - u * new_dw
+        new_ty = ay - v * new_dh
+
+        self._zoom = new_z
+        self._pan = QPointF(new_tx - (cx - new_dw / 2.0), new_ty - (cy - new_dh / 2.0))
+        self._clamp_pan()
+        self._update_cursor()
+        self.zoomChanged.emit(self._zoom)
+        self.update()
+
+    def wheelEvent(self, event):
+        if self._pixmap is None or self._pixmap.isNull():
+            super().wheelEvent(event)
+            return
+        dy = event.angleDelta().y()
+        if dy == 0:
+            dy = event.pixelDelta().y()
+        if dy != 0:
+            factor = 1.15 if dy > 0 else (1.0 / 1.15)
+            self._apply_zoom(self._zoom * factor, anchor=event.position())
+        event.accept()
+
+    def mouseDoubleClickEvent(self, event):
+        if self._pixmap is not None and event.button() == Qt.MouseButton.LeftButton:
+            if self._zoom > 1.01:
+                self.reset_zoom()
+            else:
+                self._apply_zoom(2.2, anchor=event.position())
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self._pixmap is not None and self._zoom > 1.01:
+            self._dragging = True
+            self._last_pos = event.position()
+            self._update_cursor()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self._dragging and self._last_pos is not None:
+            delta = event.position() - self._last_pos
+            self._pan = QPointF(self._pan.x() + delta.x(), self._pan.y() + delta.y())
+            self._clamp_pan()
+            self._last_pos = event.position()
+            self.update()
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
     def mouseReleaseEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton and self._pixmap is not None:
-            self.clicked.emit()
+        if self._dragging and event.button() == Qt.MouseButton.LeftButton:
+            self._dragging = False
+            self._last_pos = None
+            self._update_cursor()
+            event.accept()
+            return
         super().mouseReleaseEvent(event)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._clamp_pan()
 
     def paintEvent(self, event):
         painter = QPainter(self)
@@ -660,23 +816,31 @@ class _RoundedImageCanvas(QWidget):
             painter.drawText(outer.adjusted(20, 20, -20, -20), Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, self._empty_msg)
             return
 
-        inner = outer.adjusted(8, 8, -8, -8)
-        scaled = self._pixmap.scaled(
-            int(inner.width()),
-            int(inner.height()),
-            Qt.AspectRatioMode.KeepAspectRatio,
-            Qt.TransformationMode.SmoothTransformation,
-        )
-        tx = inner.x() + (inner.width() - scaled.width()) / 2.0
-        ty = inner.y() + (inner.height() - scaled.height()) / 2.0
-        target = QRectF(tx, ty, scaled.width(), scaled.height())
+        inner = self._inner_rect()
+        bw, bh = self._fit_size(inner)
+        dw, dh = bw * self._zoom, bh * self._zoom
+        tx = inner.center().x() - dw / 2.0 + self._pan.x()
+        ty = inner.center().y() - dh / 2.0 + self._pan.y()
+        target = QRectF(tx, ty, dw, dh)
 
+        clip_rect = inner.intersected(target) if self._zoom <= 1.01 else inner
         clip = QPainterPath()
-        clip.addRoundedRect(target, 8, 8)
+        clip.addRoundedRect(clip_rect, 8, 8)
+        painter.save()
         painter.setClipPath(clip)
         if self._pixmap.hasAlphaChannel():
             painter.fillRect(target, QColor("#F5F2EA"))
-        painter.drawPixmap(target.toRect(), scaled)
+        painter.drawPixmap(target, self._pixmap, QRectF(self._pixmap.rect()))
+        painter.restore()
+
+        if self._zoom > 1.02:
+            badge_rect = QRectF(inner.right() - 154, inner.bottom() - 28, 146, 22)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(15, 17, 26, 195))
+            painter.drawRoundedRect(badge_rect, 6, 6)
+            painter.setPen(QColor("#E2E8F0"))
+            painter.setFont(QFont(MONO_FONT, 8.0))
+            painter.drawText(badge_rect, Qt.AlignmentFlag.AlignCenter, f"{self._zoom:.1f}x · Drag · DblClick Fit")
 
 
 class ImageZoomDialog(QDialog):
@@ -742,7 +906,7 @@ class ImageZoomDialog(QDialog):
 
 
 class ImagePreviewCard(QFrame):
-    """High-DPI EXIF-aware rounded image preview card with zoom lightbox & external opener."""
+    """High-DPI EXIF-aware rounded image preview card with inline scroll-wheel zoom & pan."""
 
     def __init__(self, title: str = "Preview", min_height: int = 320, parent=None):
         super().__init__(parent)
@@ -754,7 +918,7 @@ class ImagePreviewCard(QFrame):
         lay.setSpacing(10)
 
         hdr = QHBoxLayout()
-        hdr.setSpacing(8)
+        hdr.setSpacing(6)
         self.title_lbl = QLabel(title)
         self.title_lbl.setObjectName("CardTitle")
         hdr.addWidget(self.title_lbl)
@@ -766,19 +930,37 @@ class ImagePreviewCard(QFrame):
         self.meta_lbl.setStyleSheet(f"font-family: '{MONO_FONT}', monospace; font-size: 8.5pt; background: transparent;")
         hdr.addWidget(self.meta_lbl, 1)
 
-        self.zoom_btn = AnimatedButton("Zoom", "ghost", compact=True)
-        self.zoom_btn.clicked.connect(self._open_zoom)
-        hdr.addWidget(self.zoom_btn)
+        self.zoom_out_btn = AnimatedButton("-", "ghost", compact=True)
+        self.zoom_out_btn.setFixedWidth(28)
+        self.zoom_out_btn.setToolTip("Zoom out (or scroll down on image)")
+        self.zoom_out_btn.clicked.connect(lambda: self.canvas.step_zoom(1.0 / 1.25))
+        hdr.addWidget(self.zoom_out_btn)
 
-        self.open_btn = AnimatedButton("Open File", "secondary", compact=True)
+        self.zoom_fit_btn = AnimatedButton("Fit", "ghost", compact=True)
+        self.zoom_fit_btn.setToolTip("Reset zoom to Fit (or double-click image)")
+        self.zoom_fit_btn.clicked.connect(lambda: self.canvas.reset_zoom())
+        hdr.addWidget(self.zoom_fit_btn)
+
+        self.zoom_in_btn = AnimatedButton("+", "ghost", compact=True)
+        self.zoom_in_btn.setFixedWidth(28)
+        self.zoom_in_btn.setToolTip("Zoom in (or scroll up on image)")
+        self.zoom_in_btn.clicked.connect(lambda: self.canvas.step_zoom(1.25))
+        hdr.addWidget(self.zoom_in_btn)
+
+        self.open_btn = AnimatedButton("Open", "secondary", compact=True)
+        self.open_btn.setToolTip("Open file in OS viewer")
         self.open_btn.clicked.connect(self._open_current)
         hdr.addWidget(self.open_btn)
         lay.addLayout(hdr)
 
         self.canvas = _RoundedImageCanvas()
         self.canvas.setMinimumHeight(min_height)
-        self.canvas.clicked.connect(self._open_zoom)
+        self.canvas.setToolTip("Scroll wheel directly on preview to zoom in/out · Drag to pan · Double-click to reset")
+        self.canvas.zoomChanged.connect(self._on_zoom_changed)
         lay.addWidget(self.canvas, 1)
+
+    def _on_zoom_changed(self, factor: float):
+        self.zoom_fit_btn.setText("Fit" if factor <= 1.02 else f"{factor:.1f}x")
 
     def set_empty_message(self, msg: str):
         self._current_path = None

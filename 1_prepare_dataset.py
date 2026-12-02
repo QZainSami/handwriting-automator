@@ -58,6 +58,7 @@ if sys.platform == "win32":
     if _drv:
         os.environ["HOMEDRIVE"] = _drv
         os.environ["HOMEPATH"] = _tail or "\\"
+os.environ.setdefault("PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION", "python")
 
 import torch
 import fitz  # PyMuPDF for extracting pages from handwriting PDFs
@@ -132,18 +133,38 @@ def preprocess_crop(crop_bgr: np.ndarray, block_size: int = 25, c_val: int = 12)
         block_size,
         c_val
     )
-    
+
+    # Erase full-width ruled/grid horizontal bars along top & bottom edges of cropped words
+    h_c, w_c = thresh.shape[:2]
+    if h_c >= 8 and w_c >= 16:
+        for ry in list(range(min(3, h_c))) + list(range(max(0, h_c - 3), h_c)):
+            if float(np.mean(thresh[ry, :] == 0)) > 0.62:
+                thresh[ry, :] = 255
+
     return thresh
 
 
 def is_valid_ink_crop(thresh: np.ndarray) -> bool:
-    """Check if thresholded crop contains a reasonable amount of ink pixels."""
+    """Check if thresholded crop contains clean handwriting without calibration box frames."""
     total_pixels = thresh.size
+    if total_pixels == 0:
+        return False
+    h, w = thresh.shape[:2]
     ink_pixels = np.sum(thresh == 0)
     ink_ratio = ink_pixels / float(total_pixels)
-    
+
     # Reject crops that are completely blank or overwhelmingly dark noise
-    return 0.015 <= ink_ratio <= 0.80
+    if not (0.015 <= ink_ratio <= 0.65):
+        return False
+
+    # Reject calibration grid box outlines (heavy dark lines along both top/bottom or left/right edges)
+    if h >= 10 and w >= 12:
+        dark = thresh == 0
+        top_dark = float(np.mean(dark[: min(3, h), :].max(axis=0)))
+        bot_dark = float(np.mean(dark[max(0, h - 3):, :].max(axis=0)))
+        if top_dark > 0.65 and bot_dark > 0.65:
+            return False
+    return True
 
 
 def segment_line_into_words(binary_crop: np.ndarray, min_gap: int = 6, min_word_w: int = 12) -> list:
@@ -279,8 +300,8 @@ def parse_args():
                         help="Minimum character length for accepted words")
     parser.add_argument("--max_len", type=int, default=15,
                         help="Maximum character length for accepted words")
-    parser.add_argument("--device", type=str, default="cuda" if torch.cuda.is_available() else "cpu",
-                        help="Torch device for TrOCR (e.g. cuda or cpu)")
+    parser.add_argument("--device", type=str, default="auto",
+                        help="Torch device for TrOCR (auto, cuda, xpu, or cpu)")
     parser.add_argument("--clean", action="store_true",
                         help="Clean out existing processed words and labels before processing")
     parser.add_argument("--demo", action="store_true",
@@ -288,8 +309,22 @@ def parse_args():
     return parser.parse_args()
 
 
+def _resolve_device(req: str) -> str:
+    r = str(req or "auto").strip().lower()
+    has_cuda = torch.cuda.is_available()
+    has_xpu = bool(getattr(torch, "xpu", None) and torch.xpu.is_available())
+    if r == "auto":
+        return "cuda" if has_cuda else ("xpu" if has_xpu else "cpu")
+    if r.startswith("cuda") and not has_cuda:
+        return "xpu" if has_xpu else "cpu"
+    if r.startswith("xpu") and not has_xpu:
+        return "cuda" if has_cuda else "cpu"
+    return r
+
+
 def main():
     args = parse_args()
+    args.device = _resolve_device(args.device)
     
     base_dir = SCRIPT_DIR
     input_dir = base_dir / args.input_dir

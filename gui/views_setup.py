@@ -439,10 +439,13 @@ class WelcomeSetupView(SmoothScrollPage):
 
         self.gpu_group = QButtonGroup(self)
         self.radio_cuda = QRadioButton("NVIDIA GPU (CUDA 12.4)")
+        self.radio_xpu = QRadioButton("Intel Arc GPU (XPU)")
         self.radio_cpu = QRadioButton("CPU Only")
         self.gpu_group.addButton(self.radio_cuda)
+        self.gpu_group.addButton(self.radio_xpu)
         self.gpu_group.addButton(self.radio_cpu)
         sub_l.addWidget(self.radio_cuda)
+        sub_l.addWidget(self.radio_xpu)
         sub_l.addWidget(self.radio_cpu)
         sub_l.addStretch(1)
         cfg_card.body_layout.addWidget(sub)
@@ -476,6 +479,7 @@ class WelcomeSetupView(SmoothScrollPage):
         self.radio_b.toggled.connect(lambda on: on and self._set_choice("B", apply_live=True))
         self.radio_both.toggled.connect(lambda on: on and self._set_choice("BOTH", apply_live=True))
         self.radio_cuda.toggled.connect(lambda on: on and self._set_torch_variant("cuda124"))
+        self.radio_xpu.toggled.connect(lambda on: on and self._set_torch_variant("xpu"))
         self.radio_cpu.toggled.connect(lambda on: on and self._set_torch_variant("cpu"))
         self.card_a.mouseReleaseEvent = lambda _e: self.radio_a.setChecked(True)
         self.card_b.mouseReleaseEvent = lambda _e: self.radio_b.setChecked(True)
@@ -483,14 +487,15 @@ class WelcomeSetupView(SmoothScrollPage):
         self._sync_radios()
 
     def _sync_radios(self):
-        for r in (self.radio_a, self.radio_b, self.radio_both, self.radio_cuda, self.radio_cpu):
+        for r in (self.radio_a, self.radio_b, self.radio_both, self.radio_cuda, self.radio_xpu, self.radio_cpu):
             r.blockSignals(True)
         self.radio_a.setChecked(self._selected_opt == "A")
         self.radio_b.setChecked(self._selected_opt == "B")
         self.radio_both.setChecked(self._selected_opt == "BOTH")
         self.radio_cuda.setChecked(self._torch_variant == "cuda124")
-        self.radio_cpu.setChecked(self._torch_variant != "cuda124")
-        for r in (self.radio_a, self.radio_b, self.radio_both, self.radio_cuda, self.radio_cpu):
+        self.radio_xpu.setChecked(self._torch_variant == "xpu")
+        self.radio_cpu.setChecked(self._torch_variant == "cpu")
+        for r in (self.radio_a, self.radio_b, self.radio_both, self.radio_cuda, self.radio_xpu, self.radio_cpu):
             r.blockSignals(False)
         self._refresh_card_borders()
 
@@ -506,6 +511,10 @@ class WelcomeSetupView(SmoothScrollPage):
             self.backend.config["selected_option"] = opt
             self.backend.config["pytorch_variant"] = self._torch_variant
             self.backend.config["active_options"] = ["A", "B"] if opt == "BOTH" else [opt]
+            if opt == "A":
+                self.backend.config["last_engine"] = "glyph"
+            elif opt == "B":
+                self.backend.config["last_engine"] = "diffusion"
             self.backend.save_config()
             self.app.refresh_all_views()
 
@@ -519,7 +528,14 @@ class WelcomeSetupView(SmoothScrollPage):
             w.style().polish(w)
 
     @staticmethod
-    def _compact_hw_label(gpu_name: str, has_gpu: bool) -> str:
+    def _compact_hw_label(gpu_name: str, has_gpu: bool, vendor: str = "cpu") -> str:
+        low = (gpu_name or "").lower()
+        if vendor == "intel_arc" or "arc" in low:
+            cleaned = gpu_name.replace("(R)", "").replace("(TM)", "").replace("Intel ", "").replace(" GPU", "").replace(" (Intel XPU)", "").strip()
+            return f"GPU: {cleaned[:20]} (XPU)"
+        if not has_gpu and vendor in ("intel_igpu", "amd") and gpu_name and "cpu only" not in low:
+            cleaned = gpu_name.replace("(R)", "").replace("(TM)", "").strip()
+            return f"GPU: {cleaned[:24]}"
         if not has_gpu:
             return "CPU Mode"
         short = gpu_name.replace("NVIDIA GeForce ", "").replace("NVIDIA ", "")
@@ -533,21 +549,31 @@ class WelcomeSetupView(SmoothScrollPage):
         return f"GPU: {short[:26]}"
 
     def refresh_status(self, env: EnvStatus):
-        short_hw = self._compact_hw_label(env.gpu_name, env.has_nvidia_gpu)
-        self.hw_badge.update_badge(short_hw, "green" if env.has_nvidia_gpu else "orange")
+        has_accel = bool(env.has_nvidia_gpu or getattr(env, "has_accel_gpu", False))
+        vendor = getattr(env, "gpu_vendor", "nvidia" if env.has_nvidia_gpu else "cpu")
+        short_hw = self._compact_hw_label(env.gpu_name, has_accel, vendor=vendor)
+        badge_tone = "green" if has_accel else ("cyan" if vendor in ("intel_igpu", "amd") else "orange")
+        self.hw_badge.update_badge(short_hw, badge_tone)
         self.hw_badge.setToolTip(env.gpu_name)
-        if not env.has_nvidia_gpu and not self.backend.config.get("setup_completed"):
-            self._torch_variant = "cpu"
-            self.radio_cpu.blockSignals(True)
-            self.radio_cpu.setChecked(True)
-            self.radio_cpu.blockSignals(False)
+        if not self.backend.config.get("setup_completed") and vendor in ("nvidia", "intel_arc", "cpu", "intel_igpu", "amd"):
+            rec = env.recommended_pytorch_variant
+            if rec != self._torch_variant:
+                self._torch_variant = rec
+                self._sync_radios()
 
         # Update KPI row
         self.kpi_glyphs.set_stat(str(env.total_glyphs), f"{env.custom_word_count} custom words")
         self.kpi_tpls.set_stat(str(env.templates_count), "Blank ruled pages")
         self.kpi_docs.set_stat(str(env.input_docs_count), f"{env.output_pdfs_count} output PDF(s)")
+        last_eng = str(self.backend.config.get("last_engine", "glyph")).lower()
+        if env.show_option_b and not env.show_option_a:
+            using_opt_b = True
+        elif env.show_option_a and env.show_option_b and env.option_b_ready:
+            using_opt_b = (last_eng == "diffusion")
+        else:
+            using_opt_b = False
         eng_str = "Option A + B" if (env.show_option_a and env.show_option_b) else ("Option B" if env.show_option_b else "Option A")
-        self.kpi_engine.set_stat(eng_str, short_hw)
+        self.kpi_engine.set_stat(eng_str, f"Active: {'Option B' if using_opt_b else 'Option A'} · {short_hw}")
 
         self.badge_a.update_badge("Ready" if env.option_a_ready else "~180 MB", "green" if env.option_a_ready else "cyan")
         if env.option_b_ready:
@@ -693,6 +719,7 @@ class WelcomeSetupView(SmoothScrollPage):
             self.backend.config["active_options"] = ["A", "B"]
         else:
             self.backend.config["active_options"] = [self._selected_opt]
+            self.backend.config["last_engine"] = "diffusion" if self._selected_opt == "B" else "glyph"
         self.backend.save_config()
         self.app.refresh_all_views()
         self.app.show_view("collect")
@@ -932,12 +959,16 @@ class SettingsView(SmoothScrollPage):
         cu_lbl.setObjectName("AccentHeading")
         cu_l.addWidget(cu_lbl)
         self.cuda_r = QRadioButton("NVIDIA CUDA 12.4")
+        self.xpu_r = QRadioButton("Intel Arc (XPU)")
         self.cpu_r = QRadioButton("CPU Only")
         self.cuda_r.setChecked(self._torch_variant == "cuda124")
-        self.cpu_r.setChecked(self._torch_variant != "cuda124")
+        self.xpu_r.setChecked(self._torch_variant == "xpu")
+        self.cpu_r.setChecked(self._torch_variant == "cpu")
         self.cuda_r.toggled.connect(lambda on: on and setattr(self, "_torch_variant", "cuda124"))
+        self.xpu_r.toggled.connect(lambda on: on and setattr(self, "_torch_variant", "xpu"))
         self.cpu_r.toggled.connect(lambda on: on and setattr(self, "_torch_variant", "cpu"))
         cu_l.addWidget(self.cuda_r)
+        cu_l.addWidget(self.xpu_r)
         cu_l.addWidget(self.cpu_r)
         cu_l.addStretch(1)
         self.opt_b_card.body_layout.addWidget(cu_box)
@@ -1260,17 +1291,24 @@ class SettingsView(SmoothScrollPage):
 
         venv_s = str(env.venv_python) if env.venv_python else "Not created yet (auto-creates on setup)"
         uv_s = str(env.uv_path) if env.uv_path else "Auto-downloads when needed"
+        accel_txt = "CUDA" if env.torch_cuda_ready else ("XPU" if getattr(env, "torch_xpu_ready", False) else "No")
+        has_accel = bool(env.has_nvidia_gpu or getattr(env, "has_accel_gpu", False))
         self.env_lbl.setText(
             f"Workspace Root : {env.workspace}\n"
             f"Python (.venv) : {venv_s}\n"
             f"uv Installer   : {uv_s}\n"
-            f"Hardware GPU   : {env.gpu_name}  |  PyTorch CUDA Ready: {'Yes' if env.torch_cuda_ready else 'No'}"
+            f"Hardware GPU   : {env.gpu_name}  |  PyTorch GPU Ready: {accel_txt}"
         )
         if self.env_card.badge:
-            self.env_card.badge.update_badge(
-                "CUDA ACTIVE" if env.torch_cuda_ready else ("GPU PRESENT" if env.has_nvidia_gpu else "CPU MODE"),
-                "green" if env.torch_cuda_ready else "cyan",
-            )
+            if env.torch_cuda_ready:
+                b_txt, b_tone = "CUDA ACTIVE", "green"
+            elif getattr(env, "torch_xpu_ready", False):
+                b_txt, b_tone = "INTEL XPU ACTIVE", "green"
+            elif has_accel:
+                b_txt, b_tone = "GPU PRESENT", "cyan"
+            else:
+                b_txt, b_tone = "CPU MODE", "cyan"
+            self.env_card.badge.update_badge(b_txt, b_tone)
 
         self._update_disk_ui(self.backend._cached_disk)
 

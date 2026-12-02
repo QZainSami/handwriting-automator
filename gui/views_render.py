@@ -21,8 +21,10 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QPlainTextEdit,
+    QSizePolicy,
     QSlider,
     QVBoxLayout,
+    QWidget,
 )
 
 from gui.api_helper import DEFAULT_MODELS, format_text_for_notebook
@@ -208,6 +210,7 @@ class RenderStudioView(SmoothScrollPage):
         self._diagram_dialog: DiagramBuilderDialog | None = None
         self._heading_pen_mode = str(cfg.get("last_heading_pen_mode", "same"))
         self._engine_mode = str(cfg.get("last_engine", "glyph"))
+        self._ckpt_mode = str(cfg.get("last_option_b_ckpt", "auto"))
         self._diagram_mode = str(cfg.get("last_diagram_mode", "auto"))
         self._strip_busy = False
         self._strip_pending = False
@@ -292,21 +295,45 @@ class RenderStudioView(SmoothScrollPage):
         # Options card
         opt_card = CardFrame("Engine, Pen Ink & Style Tuning")
 
-        # Conditional Engine Switcher (hidden cleanly unless Option B weights are ready)
+        # Conditional Engine / Checkpoint Switcher
         self.engine_box = QFrame()
         self.engine_box.setObjectName("SubPanel")
         eb_l = QVBoxLayout(self.engine_box)
         eb_l.setContentsMargins(10, 8, 10, 8)
         eb_l.setSpacing(4)
+
+        # Only shown when BOTH Option A + Option B (Dual Suite) are enabled in Setup
+        self.synth_switch_wrap = QWidget()
+        sw_l = QVBoxLayout(self.synth_switch_wrap)
+        sw_l.setContentsMargins(0, 0, 0, 4)
+        sw_l.setSpacing(4)
         eb_lbl = QLabel("Word Synthesis Engine:")
         eb_lbl.setObjectName("AccentHeading")
-        eb_l.addWidget(eb_lbl)
+        sw_l.addWidget(eb_lbl)
         self.engine_pills = SegmentedPills(
             [("glyph", "Option A: Glyphs"), ("diffusion", "Option B: DiffusionPen AI")],
             initial=self._engine_mode,
         )
         self.engine_pills.selectionChanged.connect(self._on_engine_mode_changed)
-        eb_l.addWidget(self.engine_pills)
+        sw_l.addWidget(self.engine_pills)
+        eb_l.addWidget(self.synth_switch_wrap)
+
+        self.ckpt_box = QWidget()
+        ck_l = QVBoxLayout(self.ckpt_box)
+        ck_l.setContentsMargins(0, 0, 0, 0)
+        ck_l.setSpacing(3)
+        ck_lbl = QLabel("Option B Weights:")
+        ck_lbl.setObjectName("AccentHeading")
+        ck_l.addWidget(ck_lbl)
+        self.ckpt_pills = SegmentedPills(
+            [("auto", "Auto Best"), ("iam", "Base IAM + Style"), ("finetuned", "Fine-Tuned")],
+            initial=self._ckpt_mode,
+        )
+        self.ckpt_pills.selectionChanged.connect(self._on_ckpt_mode_changed)
+        ck_l.addWidget(self.ckpt_pills)
+        self.ckpt_box.setVisible(self._engine_mode == "diffusion")
+        eb_l.addWidget(self.ckpt_box)
+
         opt_card.body_layout.addWidget(self.engine_box)
 
         # Single Pen vs Dual Pen (Headings + Body)
@@ -476,6 +503,8 @@ class RenderStudioView(SmoothScrollPage):
 
         self.strip_lbl = QLabel("Adjust sliders or pen color to preview live...")
         self.strip_lbl.setFixedHeight(78)
+        self.strip_lbl.setMinimumWidth(180)
+        self.strip_lbl.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.strip_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.strip_lbl.setObjectName("MutedText")
         self.strip_lbl.setStyleSheet(f"background-color: {Palette.INPUT_BG}; border: 1px solid {Palette.BORDER}; border-radius: 7px;")
@@ -535,6 +564,17 @@ class RenderStudioView(SmoothScrollPage):
 
     def _on_engine_mode_changed(self, mode: str):
         self._engine_mode = mode
+        self.backend.config["last_engine"] = mode
+        self.backend.save_config()
+        if hasattr(self, "ckpt_box"):
+            self.ckpt_box.setVisible(mode == "diffusion")
+        self._schedule_live_strip()
+        self.app.refresh_all_views()
+
+    def _on_ckpt_mode_changed(self, mode: str):
+        self._ckpt_mode = mode
+        self.backend.config["last_option_b_ckpt"] = mode
+        self.backend.save_config()
         self._schedule_live_strip()
 
     def _on_docs_dropped(self, paths: list[str]):
@@ -549,6 +589,14 @@ class RenderStudioView(SmoothScrollPage):
     def _schedule_live_strip(self):
         if hasattr(self, "_strip_timer"):
             self._strip_timer.start()
+
+    def _resolved_engine_mode(self, env: EnvStatus) -> str:
+        has_opt_b = bool(env.option_b_ready and env.show_option_b)
+        if has_opt_b and not env.show_option_a:
+            return "diffusion"
+        if has_opt_b and env.show_option_a:
+            return self._engine_mode if self._engine_mode in ("glyph", "diffusion") else "diffusion"
+        return "glyph"
 
     def _compute_live_strip(self):
         if self._strip_busy:
@@ -569,7 +617,7 @@ class RenderStudioView(SmoothScrollPage):
         slant_off = round(self.sl_slant.value() / 10.0, 1)
         scan_mode = self.t_scanner.isChecked()
         r_style = str(self.r_style_cb.currentData() or "mix")
-        eng_mode = self._engine_mode if (env.option_b_ready and env.show_option_b) else "glyph"
+        eng_mode = self._resolved_engine_mode(env)
         out_png = self.backend.cache_dir / "live_preview_strip.png"
 
         def worker():
@@ -581,6 +629,7 @@ class RenderStudioView(SmoothScrollPage):
                     "--pen_color", pen_color,
                     "--r_style", r_style,
                     "--engine", eng_mode,
+                    "--ckpt_mode", self._ckpt_mode,
                     "--cap_scale", f"{cap_sc:.2f}",
                     "--word_spacing_scale", f"{sp_sc:.2f}",
                     "--ink_opacity", f"{ink_op:.2f}",
@@ -704,7 +753,7 @@ class RenderStudioView(SmoothScrollPage):
         r_style_val = str(self.r_style_cb.currentData() or "mix")
         pen_color = self.pen_picker.color()
         heading_col = self.heading_pen_picker.color() if self._heading_pen_mode == "dual" else ""
-        eng_mode = self._engine_mode if (env.option_b_ready and env.show_option_b) else "glyph"
+        eng_mode = self._resolved_engine_mode(env)
         cap_sc = round(self.sl_size.value() / 100.0, 2)
         sp_sc = round(self.sl_space.value() / 100.0, 2)
         ink_op = round(self.sl_dark.value() / 100.0, 2)
@@ -716,6 +765,7 @@ class RenderStudioView(SmoothScrollPage):
             "--r_style", r_style_val,
             "--pen_color", pen_color,
             "--engine", eng_mode,
+            "--ckpt_mode", self._ckpt_mode,
             "--diagram_mode", self._diagram_mode,
             "--cap_scale", f"{cap_sc:.2f}",
             "--word_spacing_scale", f"{sp_sc:.2f}",
@@ -759,6 +809,7 @@ class RenderStudioView(SmoothScrollPage):
             "last_heading_pen_mode": self._heading_pen_mode,
             "last_heading_pen_color": self.heading_pen_picker.color(),
             "last_engine": eng_mode,
+            "last_option_b_ckpt": self._ckpt_mode,
             "last_diagram_mode": self._diagram_mode,
             "last_cap_scale": cap_sc,
             "last_spacing_scale": sp_sc,
@@ -880,7 +931,25 @@ class RenderStudioView(SmoothScrollPage):
             QMessageBox.information(self, "No PDF Yet", "Generate handwritten pages first.")
 
     def refresh_status(self, env: EnvStatus):
-        self.engine_box.setVisible(bool(env.option_b_ready and env.show_option_b))
+        has_opt_b = bool(env.option_b_ready and env.show_option_b)
+        is_dual = bool(has_opt_b and env.show_option_a)
+        self.engine_box.setVisible(has_opt_b)
+        self.synth_switch_wrap.setVisible(is_dual)
+        if has_opt_b and not env.show_option_a:
+            self._engine_mode = "diffusion"
+        elif is_dual:
+            cfg_eng = str(self.backend.config.get("last_engine", self._engine_mode)).lower()
+            if cfg_eng in ("glyph", "diffusion"):
+                self._engine_mode = cfg_eng
+        else:
+            self._engine_mode = "glyph"
+        self.engine_pills.set_value(self._engine_mode, emit_signal=False)
+        cfg_ckpt = str(self.backend.config.get("last_option_b_ckpt", self._ckpt_mode)).lower()
+        if cfg_ckpt in ("auto", "iam", "finetuned"):
+            self._ckpt_mode = cfg_ckpt
+            self.ckpt_pills.set_value(cfg_ckpt, emit_signal=False)
+        if hasattr(self, "ckpt_box"):
+            self.ckpt_box.setVisible(has_opt_b and self._engine_mode == "diffusion")
         if self._diagram_dialog is not None:
             self._diagram_dialog.studio.refresh_status(env)
         mode = self.backend.config.get("template_sequence_mode", "auto_rl")

@@ -412,10 +412,14 @@ def _build_default_trocr_ocr(workspace: Path, device: str) -> tuple[Optional[Cal
         from transformers import TrOCRProcessor, VisionEncoderDecoderModel
 
         dev = device
+        has_cuda = torch.cuda.is_available()
+        has_xpu = bool(getattr(torch, "xpu", None) and torch.xpu.is_available())
         if dev == "auto":
-            dev = "cuda:0" if torch.cuda.is_available() else "cpu"
-        elif dev.startswith("cuda") and not torch.cuda.is_available():
-            dev = "cpu"
+            dev = "cuda:0" if has_cuda else ("xpu:0" if has_xpu else "cpu")
+        elif dev.startswith("cuda") and not has_cuda:
+            dev = "xpu:0" if has_xpu else "cpu"
+        elif dev.startswith("xpu") and not has_xpu:
+            dev = "cuda:0" if has_cuda else "cpu"
 
         hub_dir = Path(workspace).resolve() / ".cache" / "huggingface" / "hub" / "models--microsoft--trocr-large-handwritten"
         local_only = hub_dir.exists()

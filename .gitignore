@@ -48,6 +48,7 @@ DiffusionPen/diffusionpen_iam_model_path/
 DiffusionPen/stable-diffusion-v1-5/
 DiffusionPen/finetuned_diffusionpen/
 DiffusionPen/style_models/*.pth
+DiffusionPen/style_models/style_metrics.json
 
 # --- Caches & Logging ---
 .cache/

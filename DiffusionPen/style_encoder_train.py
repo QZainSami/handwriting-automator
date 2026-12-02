@@ -1146,7 +1146,18 @@ def main():
     parser.add_argument('--num_workers', type=int, default=0, help='DataLoader num_workers')
     args = parser.parse_args()
 
-    device = torch.device(args.device if torch.cuda.is_available() else 'cpu')
+    req_dev = str(args.device or "auto").strip().lower()
+    has_cuda = torch.cuda.is_available()
+    has_xpu = bool(getattr(torch, "xpu", None) and torch.xpu.is_available())
+    if req_dev == "auto":
+        dev_str = "cuda:0" if has_cuda else ("xpu:0" if has_xpu else "cpu")
+    elif req_dev.startswith("cuda") and not has_cuda:
+        dev_str = "xpu:0" if has_xpu else "cpu"
+    elif req_dev.startswith("xpu") and not has_xpu:
+        dev_str = "cuda:0" if has_cuda else "cpu"
+    else:
+        dev_str = args.device
+    device = torch.device(dev_str)
     
     #========= Data augmentation and normalization for training =====#
     if os.path.exists(args.save_path) == False:
