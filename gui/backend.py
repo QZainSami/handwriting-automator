@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
-APP_VERSION = "2.3.0"
+APP_VERSION = "2.3.1"
 
 # Capture OS user home / AppData paths at import BEFORE any self-contained env overrides apply
 ORIGINAL_USER_HOME = Path.home()
@@ -205,6 +205,8 @@ def build_contained_env(
         "UV_TOOL_DIR": str(c / "uv" / "tools"),
         "UV_LINK_MODE": "copy",
         "UV_MANAGED_PYTHON": "1",
+        "UV_HTTP_TIMEOUT": "600",
+        "UV_CONCURRENT_DOWNLOADS": "2",
         "PIP_CACHE_DIR": str(c / "pip"),
         "HF_HOME": str(c / "huggingface"),
         "HUGGINGFACE_HUB_CACHE": str(c / "huggingface" / "hub"),
@@ -1371,26 +1373,51 @@ class AppBackend:
 
     def ensure_repo_source(self, log: Callable[[str], None]) -> bool:
         core_ok = (self.workspace / "3_render_on_template.py").exists() and (self.workspace / "setup_glyphs.py").exists()
-        if core_ok:
-            return True
 
-        # 1. Offline Zero-Download Bundle embedded inside PyInstaller binary
+        # 1. Offline Zero-Download Bundle embedded inside PyInstaller binary.
+        # Also auto-sync updated/missing core scripts when upgrading the standalone .exe inside an existing workspace.
         meipass = getattr(sys, "_MEIPASS", None)
         if meipass:
             bundled = Path(meipass) / "bundled_repo"
             if (bundled / "3_render_on_template.py").exists():
-                log("[Offline Setup] Extracting embedded pipeline scripts cleanly (no download needed)...")
+                if (self.workspace / ".git").exists() and core_ok:
+                    return True
                 copied = 0
+                updated = 0
                 for src in bundled.rglob("*"):
-                    if src.is_file():
-                        rel = src.relative_to(bundled)
-                        dest = self.workspace / rel
-                        if not dest.exists():
-                            dest.parent.mkdir(parents=True, exist_ok=True)
-                            shutil.copy2(src, dest)
+                    if not src.is_file():
+                        continue
+                    rel = src.relative_to(bundled)
+                    dest = self.workspace / rel
+                    existed = dest.exists()
+                    try:
+                        need_write = (not existed) or (src.read_bytes() != dest.read_bytes())
+                    except Exception:
+                        need_write = True
+                    if not need_write:
+                        continue
+                    try:
+                        dest.parent.mkdir(parents=True, exist_ok=True)
+                        if existed:
+                            try:
+                                os.chmod(dest, 0o666)
+                            except Exception:
+                                pass
+                        shutil.copy2(src, dest)
+                        if existed:
+                            updated += 1
+                        else:
                             copied += 1
-                log(f"[Success] Provisioned {copied} core pipeline script(s) offline.")
+                    except Exception as exc:
+                        log(f"[Warning] Could not update script {rel}: {exc}")
+                if copied or updated:
+                    log(
+                        f"[Offline Setup] Synced {copied} new and {updated} updated core script(s) (v{APP_VERSION})."
+                    )
                 return True
+
+        if core_ok:
+            return True
 
         log("[Bootstrap] Core scripts not found next to launcher. Downloading source files from GitHub...")
         zip_path = self.cache_dir / "repo_main.zip"
@@ -1497,8 +1524,12 @@ class AppBackend:
         uv_exe = self.find_uv()
         if uv_exe and uv_exe.exists():
             cmd = [str(uv_exe), "pip", "install", "--python", str(venv_py), *pkg_args]
-        else:
-            cmd = [str(venv_py), "-m", "pip", "install", *pkg_args]
+            rc = self._run_command_streaming(cmd, self.workspace, log)
+            if rc != 0 and not self._cancel_requested:
+                log("[Env] Retrying interrupted download once cleanly (cached packages are reused)...")
+                rc = self._run_command_streaming(cmd, self.workspace, log)
+            return rc
+        cmd = [str(venv_py), "-m", "pip", "install", "--timeout", "300", "--retries", "5", *pkg_args]
         return self._run_command_streaming(cmd, self.workspace, log)
 
     def install_option(
@@ -1594,6 +1625,7 @@ class AppBackend:
 
     def run_script(self, script_name: str, args: List[str], log: Callable[[str], None]) -> int:
         self._cancel_requested = False
+        self.ensure_repo_source(log)
         venv_py = self.find_venv_python()
         if not venv_py or not venv_py.exists():
             log("[Error] Virtual environment (.venv) not ready. Open Setup or Settings to install Option A/B.")
@@ -1607,6 +1639,7 @@ class AppBackend:
 
     def run_python_code(self, code: str, log: Callable[[str], None]) -> int:
         self._cancel_requested = False
+        self.ensure_repo_source(log)
         venv_py = self.find_venv_python()
         if not venv_py or not venv_py.exists():
             log("[Error] Virtual environment (.venv) not set up yet.")

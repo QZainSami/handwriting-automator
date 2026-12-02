@@ -125,6 +125,54 @@ python build_exe.py --target linux --package-linux
 
 ---
 
+## Step-by-Step Desktop App Walkthrough (What to Click)
+
+When you open `HandwritingAutomator` for the first time, pick a folder with enough free space (for example `D:\HandwritingAutomator`) using **`Browse Drive / Folder...`** so packages, weights, and caches stay off your `C:` drive.
+
+### Path A: Fast Personal Handwriting (Option A — Recommended for Most Users)
+Use **Option A** if you want sharp, readable assignments in seconds on any PC or laptop.
+
+1. **Install Option A (`Engine Setup`)**
+   - Select **Option A: Personal Glyph Engine** and click **`Download & Set Up Selected Option`** (~180 MB, runs offline after setup).
+2. **Capture Your Letters (`Handwriting & PDFs`)**
+   - Click **`1. Create Calibration PDF`** -> **`Open Sheet PDF`**.
+   - Fill **Page 1** (`79` boxes) either on printed paper (take a flat overhead photo keeping all 4 solid black corner squares visible) **or** on a digital writing pad/tablet (draw each letter resting near the dashed line inside its box and avoid palm dots).
+   - Click **`Browse...`**, pick your filled Page 1 photo/image, choose ink preset (`original`, `blue`, or `black`), and click **`3. Extract 79 Glyphs`**.
+   - Click **`Fix Cells (79)`** (or **`Preview Grid`**) to inspect every extracted letter—if any single letter looks faint, clipped, or uneven, click its tile and redraw or upload a clean replacement right there.
+   - *(Optional)* Use the **Sketch Pad** on the right card -> **`Save Drawn Variation`** (or **`Upload Ink Image...`**) to add natural alternate shapes for common letters or whole words.
+   - *(Optional)* Under **Your Handwritten PDFs & Work Photos**, click **`Add Work PDFs / Photos...`** -> **`Harvest Style & Variants Into Option A`** to measure your natural slant and word spacing. *(Tip: if extra assignment crops ever look mismatched or messy, click **`Clear Work Variants`** to revert cleanly to your calibrated glyphs.)*
+3. **Choose Notebook Paper (`Blank Templates`)**
+   - Keep the built-in spiral notebook templates, click **`Generate Digital Paper`**, or import your own blank lined page photos using **`+ Add Left Photo(s)`** / **`+ Add Right Photo(s)`** (and optional **`+ Add Cover (P1)`**).
+   - Click **`Inspect Lines`** to verify detected ruled lines and margins.
+4. **Render Your Assignment (`Render Studio`)**
+   - Drop a `.docx`, `.pdf`, `.txt`, or `.md` file onto **Input Document** (or click **`Browse...`**).
+   - Leave **Document Graphs, Trees & Tables** on **`Auto-Detect`** (or build custom diagrams with **`Diagram & Table Builder...`**).
+   - Pick Pen Ink Color, Paper Finish (`Scanner Clean White-Paper Mode` or `Mobile Optics`), and adjust sliders -> click **`Preview`** on the **Live 1-Line Style Strip**.
+   - Click **`Generate Handwritten PDF`**, zoom directly in **Page Preview** with your mouse wheel, and click **`Open PDF`**.
+
+### Path B: DiffusionPen AI Synthesis (Option B — GPU Deep Learning)
+Use **Option B** only if you have a supported GPU (`NVIDIA CUDA` or `Intel Arc XPU`) and want to upload real handwritten notebook pages for neural word generation.
+
+1. **Install Option B (`Engine Setup` or `Settings`)**
+   - In **`Engine Setup`** (or **`Settings` -> Option B**), pick your GPU build (**NVIDIA CUDA 12.4**, **Intel Arc (XPU)**, or **CPU Only**) and click **`Download & Enable Full Option B`** (~4.5+ GB).
+2. **Complete Page 1 Glyphs First (`Handwriting & PDFs`)**
+   - Extract the `79` calibration cells via **`3. Extract 79 Glyphs`** as well—Option B still uses Option A for symbols, punctuation, math notation, diagrams, and fallbacks.
+3. **Upload Handwritten Work Pages & Train (`Handwriting & PDFs`)**
+   - Copy out **Page 2** of the calibration PDF onto unboxed lined paper (plus `5–15+` pages of real handwritten assignments, aiming for `200–800+` clean words) and add photos/PDFs via **`Add Work PDFs / Photos...`**.
+   - Under **Option B Training**, pick a preset:
+     - **`Fast Style Only (~1 min)`** *(best with `<10` pages or Intel Arc/laptops—uses Base IAM spelling in your ink style)*,
+     - **`Balanced (~8 min)`** *(auto-skips UNet unless `>=180` clean words exist)*, or
+     - **`Deep (~25 min)`** *(for `10–15+` handwritten pages on NVIDIA GPU)*.
+   - Keep **`Re-extract clean words first`** enabled and click **`Prepare & Train AI (1-Click)`**.
+   - Click **`Evaluate Quality...`** after training to check **OCR Readability (%)**, **Style Similarity (%)**, and the held-out **Validation MSE** curve.
+4. **Render with DiffusionPen (`Render Studio`)**
+   - Set **Option B Weights** to **`Auto Best`** *(recommended—uses crisp Base IAM + your style automatically unless a fine-tuned UNet passes quality checks)*, **`Base IAM + Style`**, or **`Fine-Tuned`**. *(If both engines are enabled, pick `Option B: DiffusionPen AI` under **Word Synthesis Engine**.)*
+   - Check **`Preview`** in the **Live 1-Line Style Strip**, then click **`Generate Handwritten PDF`** -> **`Open PDF`**.
+
+> **Writing Pad & Clean Output Tips:** When filling Page 1 on a digital tablet/writing pad, write letters cleanly inside each box without stray palm dots and check **`Fix Cells (79)`** before rendering. If an existing workspace had messy old work-harvested letter variants (`*_work*.png`), click **`Clear Work Variants`** in **`Handwriting & PDFs`**.
+
+---
+
 ## Command-Line Pipeline Reference
 
 <details>

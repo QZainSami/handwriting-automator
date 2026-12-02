@@ -13,7 +13,9 @@ Generates a 2-page printable A4 PDF:
 import argparse
 import os
 import shutil
+import sys
 from pathlib import Path
+from typing import Optional
 
 _SCRIPT_BASE = Path(os.environ.get("HANDWRITING_WORKSPACE") or Path(__file__).resolve().parent).resolve()
 _MPL_CACHE = _SCRIPT_BASE / ".cache" / "matplotlib"
@@ -25,9 +27,11 @@ import matplotlib.patches as patches
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.backends.backend_pdf import PdfPages
-from PIL import Image
+from PIL import Image, ImageOps
 
 SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
 DEFAULT_SHEET_OUT = SCRIPT_DIR / "output_pages" / "Handwriting_Calibration_Sheet.pdf"
 DEFAULT_GLYPH_DIR = SCRIPT_DIR / "data" / "user_glyphs"
 DEFAULT_PREVIEW_OUT = SCRIPT_DIR / "output_pages" / "extracted_glyphs_preview.png"
@@ -259,6 +263,32 @@ def _detect_fiducials(img_bgr: np.ndarray) -> np.ndarray:
     return np.array(chosen, dtype=np.float32)
 
 
+def _load_bgr_image(path: Path, max_dim: int = 0) -> Optional[np.ndarray]:
+    """
+    Loads an image as BGR uint8 via Pillow first (avoids OpenCV PngDecoder huge-chunk warnings,
+    applies EXIF phone orientation, and downscales oversized photos cleanly when max_dim > 0).
+    """
+    try:
+        with Image.open(path) as im:
+            im = ImageOps.exif_transpose(im)
+            if max_dim > 0 and max(im.width, im.height) > max_dim:
+                im.thumbnail((max_dim, max_dim), Image.Resampling.BILINEAR)
+            rgb = np.asarray(im.convert("RGB"), dtype=np.uint8)
+            return rgb[:, :, ::-1].copy()
+    except Exception:
+        img_bgr = cv2.imread(str(path))
+        if img_bgr is not None and max_dim > 0:
+            h, w = img_bgr.shape[:2]
+            if max(h, w) > max_dim:
+                scale = max_dim / float(max(h, w))
+                img_bgr = cv2.resize(
+                    img_bgr,
+                    (max(1, int(w * scale)), max(1, int(h * scale))),
+                    interpolation=cv2.INTER_AREA,
+                )
+        return img_bgr
+
+
 def _cell_to_rgba(crop_bgr: np.ndarray, ink_mode: str = "original") -> Image.Image:
     """Normalizes local illumination/shadows, strips paper & faint guides, returning tight RGBA ink glyph."""
     gray = cv2.cvtColor(crop_bgr, cv2.COLOR_BGR2GRAY)
@@ -279,15 +309,25 @@ def _cell_to_rgba(crop_bgr: np.ndarray, ink_mode: str = "original") -> Image.Ima
     alpha = np.clip((diff - 34.0) / 68.0 * 255.0, 0, 255).astype(np.uint8)
     alpha[alpha < 26] = 0
 
-    num_labels, labels, stats, _ = cv2.connectedComponentsWithStats((alpha > 20).astype(np.uint8))
-    clean_mask = np.zeros_like(alpha, dtype=np.uint8)
+    num_labels, labels, stats, _ = cv2.connectedComponentsWithStats((alpha > 24).astype(np.uint8))
     min_area = 12 if min(h, w) < 55 else 20
-    for i in range(1, num_labels):
-        if stats[i, cv2.CC_STAT_AREA] >= min_area:
-            clean_mask[labels == i] = 1
-    alpha[clean_mask == 0] = 0
+    areas = stats[:, cv2.CC_STAT_AREA]
+    max_comp_area = int(np.max(areas[1:])) if num_labels > 1 else 0
+    speck_floor = max(min_area, int(max_comp_area * 0.03)) if (num_labels > 2 and max_comp_area >= 24) else min_area
+    keep = areas >= speck_floor
+    keep[0] = False
+    if not np.any(keep):
+        return None
+    alpha[~keep[labels]] = 0
 
-    coords = cv2.findNonZero((alpha > 20).astype(np.uint8))
+    nz = alpha[alpha > 24]
+    if nz.size < 14:
+        return None
+    p92 = float(np.percentile(nz, 92))
+    if 20.0 < p92 < 210.0:
+        alpha = np.clip(alpha.astype(np.float32) * min(2.2, 225.0 / p92), 0, 255).astype(np.uint8)
+
+    coords = cv2.findNonZero((alpha > 26).astype(np.uint8))
     if coords is None:
         return None
 
@@ -322,7 +362,7 @@ def extract_glyphs_from_photo(
     if not photo_path.exists():
         raise FileNotFoundError(f"Photo not found: {photo_path}")
 
-    img_bgr = cv2.imread(str(photo_path))
+    img_bgr = _load_bgr_image(photo_path, max_dim=0)
     if img_bgr is None:
         raise ValueError(f"Could not read image: {photo_path}")
 
@@ -393,10 +433,19 @@ def _segment_ink_lines_and_words(img_bgr: np.ndarray):
     """Shared local illumination normalization, rule-line suppression, and line-ordered word boxes."""
     h, w = img_bgr.shape[:2]
     gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY).astype(np.float32)
-    bg = cv2.GaussianBlur(gray, (0, 0), sigmaX=max(18.0, w * 0.025))
+    # Estimate smooth paper background at 1/4 resolution (~16x faster GaussianBlur on high-res photos)
+    sig_full = max(18.0, w * 0.025)
+    ds = 4 if min(h, w) >= 400 else 1
+    if ds > 1:
+        small_g = cv2.resize(gray, (max(32, w // ds), max(32, h // ds)), interpolation=cv2.INTER_AREA)
+        bg_small = cv2.GaussianBlur(small_g, (0, 0), sigmaX=max(4.5, sig_full / ds))
+        bg = cv2.resize(bg_small, (w, h), interpolation=cv2.INTER_LINEAR)
+    else:
+        bg = cv2.GaussianBlur(gray, (0, 0), sigmaX=sig_full)
     bg = np.maximum(bg, 45.0)
     norm = np.clip((gray / bg) * 250.0, 0, 255)
-    diff = np.maximum(0.0, float(np.percentile(norm, 93)) - norm)
+    sample_view = norm[::4, ::4] if min(h, w) >= 400 else norm
+    diff = np.maximum(0.0, float(np.percentile(sample_view, 93)) - norm)
     ink_bin = ((diff > 36.0).astype(np.uint8)) * 255
 
     # Remove long horizontal ruled notebook lines cleanly so word boxes separate accurately
@@ -454,7 +503,7 @@ def extract_words_from_page2(
 
     if not photo_path.exists():
         raise FileNotFoundError(f"Page 2 photo not found: {photo_path}")
-    img_bgr = cv2.imread(str(photo_path))
+    img_bgr = _load_bgr_image(photo_path, max_dim=0)
     if img_bgr is None:
         raise ValueError(f"Could not read image: {photo_path}")
 
@@ -592,7 +641,10 @@ def harvest_samples_from_work(
     """
     import json
     import re
-    import fitz  # PyMuPDF
+    try:
+        import pymupdf as fitz  # PyMuPDF >= 1.24 clean import (no deprecation warning)
+    except ImportError:
+        import fitz
 
     raw_dir = Path(raw_dir)
     glyph_dir = Path(glyph_dir)
@@ -611,7 +663,8 @@ def harvest_samples_from_work(
         extract_dir.mkdir(parents=True, exist_ok=True)
         try:
             with fitz.open(str(pdf_p)) as doc:
-                mtx = fitz.Matrix(220.0 / 72.0, 220.0 / 72.0)
+                print(f"[Work Harvester] Extracting {len(doc)} page(s) from {pdf_p.name}...")
+                mtx = fitz.Matrix(160.0 / 72.0, 160.0 / 72.0)
                 for idx_p, page in enumerate(doc):
                     out_p = extract_dir / f"{pdf_p.stem}_workpage_{idx_p + 1:03d}.png"
                     if not out_p.exists():
@@ -628,23 +681,32 @@ def harvest_samples_from_work(
             page_images.append(p)
             seen_imgs.add(p.resolve())
 
-    # 2. Load distinct user base glyphs as normalized 32x32 templates for offline variant matching
-    skip_ambiguous = {"l", "I", "1", "O", "0"}
-    base_templates: list[tuple[str, str, str, np.ndarray]] = []
-    for sub in ("upper", "lower", "digits"):
+    # 2. Load distinct lowercase/digit base glyphs into a vectorized (N_tpl, 1024) matrix.
+    # Skip uppercase & highly ambiguous forms so capital letters in assignments never poison lowercase glyphs.
+    skip_ambiguous = {"l", "I", "1", "O", "0", "o"}
+    x_height_only = set("acemnorsuvwxz")
+    tpl_meta: list[tuple[str, str, float]] = []
+    tpl_rows: list[np.ndarray] = []
+    for sub in ("lower", "digits"):
         d = glyph_dir / sub
         if not d.exists():
             continue
         for gp in sorted(d.glob("*.png")):
             if "_" in gp.stem or gp.stem in skip_ambiguous:
                 continue
-            im = Image.open(gp).convert("RGBA")
-            a = np.array(im)[:, :, 3]
+            with Image.open(gp) as im_g:
+                a = np.asarray(im_g.convert("RGBA"))[:, :, 3]
             if a.size == 0 or np.count_nonzero(a > 30) < 25:
                 continue
+            ys_t, xs_t = np.where(a > 30)
+            t_ar = (int(xs_t.max()) - int(xs_t.min()) + 1) / float(max(1, int(ys_t.max()) - int(ys_t.min()) + 1))
             tpl = cv2.resize(a.astype(np.float32), (32, 32), interpolation=cv2.INTER_AREA)
             tpl_norm = (tpl - tpl.mean()) / (tpl.std() + 1e-5)
-            base_templates.append((sub, gp.stem, gp.stem, tpl_norm))
+            tpl_meta.append((sub, gp.stem, t_ar))
+            tpl_rows.append(tpl_norm.reshape(-1))
+    tpl_matrix: Optional[np.ndarray] = (
+        np.vstack(tpl_rows).astype(np.float32) if tpl_rows else None
+    )
 
     slant_samples = []
     gap_ratio_samples = []
@@ -682,17 +744,23 @@ def harvest_samples_from_work(
 
     # 3. Analyze each page for style metrics, isolated char variants, & optional AI line transcripts
     ai_lines_budget = 6
-    for img_path in page_images:
-        img_bgr = cv2.imread(str(img_path))
+    total_pages = len(page_images)
+    if total_pages > 0:
+        print(f"[Work Harvester] Processing {total_pages} page(s)...")
+
+    for idx_page, img_path in enumerate(page_images, start=1):
+        img_bgr = _load_bgr_image(img_path, max_dim=1800)
         if img_bgr is None:
             continue
-        # Skip accidental Page 1 grid photos that weren't named glyph_sheet
+        # Skip accidental Page 1 calibration sheet grids cleanly
         if _detect_fiducials(img_bgr) is not None and "workpage" not in img_path.name:
+            print(f"[Work Harvester] Page {idx_page}/{total_pages}: {img_path.name} (calibration grid skipped)")
             continue
 
         h, w = img_bgr.shape[:2]
         ink_bin, lines = _segment_ink_lines_and_words(img_bgr)
         if not lines:
+            print(f"[Work Harvester] Page {idx_page}/{total_pages}: {img_path.name} (no ink lines detected)")
             continue
 
         all_boxes = [b for ln in lines for b in ln["boxes"]]
@@ -706,11 +774,28 @@ def harvest_samples_from_work(
                 if 0.15 * med_bh <= gap <= 2.4 * med_bh:
                     gap_ratio_samples.append(gap / med_bh)
 
-        # Inspect connected components on clean ink mask -> slant + isolated char matches
+        # Inspect connected components on clean ink mask -> slant + batch isolated char matching
         num_l, _lbl, stats, _ = cv2.connectedComponentsWithStats((ink_bin > 0).astype(np.uint8), connectivity=8)
+        cand_vecs: list[np.ndarray] = []
+        cand_rects: list[tuple[int, int, int, int]] = []
+        page_chars = 0
+        min_ch = max(12, int(med_bh * 0.28))
+        min_cw = max(8, int(med_bh * 0.18))
+        max_ch = int(med_bh * 2.2)
+        max_cw = int(med_bh * 2.0)
+
         for ci in range(1, num_l):
-            cx, cy, cw, ch, area = stats[ci]
-            if area < 28 or ch < 16 or cw < 12 or ch > int(med_bh * 2.2) or cw > int(med_bh * 2.0):
+            cx, cy, cw, ch, area = (
+                int(stats[ci, cv2.CC_STAT_LEFT]),
+                int(stats[ci, cv2.CC_STAT_TOP]),
+                int(stats[ci, cv2.CC_STAT_WIDTH]),
+                int(stats[ci, cv2.CC_STAT_HEIGHT]),
+                int(stats[ci, cv2.CC_STAT_AREA]),
+            )
+            if area < 28 or ch < min_ch or cw < min_cw or ch > max_ch or cw > max_cw:
+                continue
+            density = area / float(max(1, cw * ch))
+            if density < 0.04 or density > 0.92:
                 continue
             comp_roi = (ink_bin[cy:cy + ch, cx:cx + cw] > 0).astype(np.float32)
 
@@ -726,72 +811,94 @@ def harvest_samples_from_work(
                         if -12.0 <= ang <= 12.0:
                             slant_samples.append(ang)
 
-            # Match isolated single-letter shapes against user's own extracted glyphs
-            if base_templates and 0.35 <= (cw / float(ch)) <= 1.85:
+            # Queue plausible single-letter shapes for vectorized BLAS correlation against all base templates
+            if tpl_matrix is not None and 0.35 <= (cw / float(ch)) <= 1.85:
                 cand_32 = cv2.resize(comp_roi * 255.0, (32, 32), interpolation=cv2.INTER_AREA)
                 c_std = cand_32.std()
                 if c_std < 12.0:
                     continue
-                cand_norm = (cand_32 - cand_32.mean()) / (c_std + 1e-5)
+                cand_norm = ((cand_32 - cand_32.mean()) / (c_std + 1e-5)).reshape(-1)
+                cand_vecs.append(cand_norm)
+                cand_rects.append((cx, cy, cw, ch))
 
-                best_score = -1.0
-                second_score = -1.0
-                best_meta = None
-                for sub, stem, disp, t_norm in base_templates:
-                    sc = float(np.mean(cand_norm * t_norm))
-                    if sc > best_score:
-                        second_score = best_score
-                        best_score = sc
-                        best_meta = (sub, stem, disp)
-                    elif sc > second_score:
-                        second_score = sc
+        if cand_vecs and tpl_matrix is not None:
+            cands_mat = np.vstack(cand_vecs).astype(np.float32)
+            scores = (cands_mat @ tpl_matrix.T) * (1.0 / 1024.0)
+            for row_idx in range(scores.shape[0]):
+                row_s = scores[row_idx]
+                best_idx = int(np.argmax(row_s))
+                best_score = float(row_s[best_idx])
+                if best_score < 0.80:
+                    continue
+                if row_s.size >= 2:
+                    # Find second highest cleanly without sorting full row
+                    saved_val = row_s[best_idx]
+                    row_s[best_idx] = -2.0
+                    second_score = float(np.max(row_s))
+                    row_s[best_idx] = saved_val
+                    if (best_score - second_score) < 0.12:
+                        continue
+                sub, stem, t_ar = tpl_meta[best_idx]
+                cx, cy, cw, ch = cand_rects[row_idx]
+                c_ar = cw / float(max(1, ch))
+                if max(c_ar / max(0.15, t_ar), t_ar / max(0.15, c_ar)) > 1.36:
+                    continue
+                if stem in x_height_only and ch > med_bh * 0.94:
+                    continue
+                if char_counts.get(stem, 0) < max_variants_per_char:
+                    crop_bgr = img_bgr[max(0, cy - 3):min(h, cy + ch + 3), max(0, cx - 3):min(w, cx + cw + 3)]
+                    rgba = _cell_to_rgba(crop_bgr, ink_mode=ink_mode)
+                    if rgba is not None and rgba.width >= 10 and rgba.height >= 12:
+                        out_idx = 1
+                        while (glyph_dir / sub / f"{stem}_work{out_idx}.png").exists():
+                            out_idx += 1
+                        rgba.save(str(glyph_dir / sub / f"{stem}_work{out_idx}.png"))
+                        char_counts[stem] = char_counts.get(stem, 0) + 1
+                        char_added += 1
+                        page_chars += 1
 
-                if best_meta and best_score >= 0.72 and (best_score - second_score) >= 0.08:
-                    sub, stem, _ = best_meta
-                    if char_counts.get(stem, 0) < max_variants_per_char:
-                        crop_bgr = img_bgr[max(0, cy - 3):min(h, cy + ch + 3), max(0, cx - 3):min(w, cx + cw + 3)]
-                        rgba = _cell_to_rgba(crop_bgr, ink_mode=ink_mode)
-                        if rgba is not None and rgba.width >= 10 and rgba.height >= 12:
-                            out_idx = 1
-                            while (glyph_dir / sub / f"{stem}_work{out_idx}.png").exists():
-                                out_idx += 1
-                            rgba.save(str(glyph_dir / sub / f"{stem}_work{out_idx}.png"))
-                            char_counts[stem] = char_counts.get(stem, 0) + 1
-                            char_added += 1
+        print(f"[Work Harvester] Page {idx_page}/{total_pages}: {img_path.name} -> +{page_chars} glyph variant(s)")
 
         # Optional AI Vision API line transcription for whole-word cutouts
         if api_cfg and ai_lines_budget > 0:
             try:
                 from gui.api_helper import call_text_or_vision
-                tmp_line = words_dir / "_tmp_ai_line.png"
-                for ln in lines:
-                    if ai_lines_budget <= 0 or len(ln["boxes"]) < 2:
-                        break
-                    x1 = max(0, min(b[0] for b in ln["boxes"]) - 8)
-                    y1 = max(0, min(b[1] for b in ln["boxes"]) - 8)
-                    x2 = min(w, max(b[0] + b[2] for b in ln["boxes"]) + 8)
-                    y2 = min(h, max(b[1] + b[3] for b in ln["boxes"]) + 8)
-                    cv2.imwrite(str(tmp_line), img_bgr[y1:y2, x1:x2])
-                    ai_lines_budget -= 1
-                    txt = call_text_or_vision(
-                        api_cfg["api_provider"],
-                        api_cfg.get("api_key", ""),
-                        api_cfg.get("api_model", ""),
-                        "Transcribe this single line of handwriting accurately with normal spaces. Reply ONLY with the exact plain text.",
-                        base_url=api_cfg.get("api_base_url", ""),
-                        image_path=tmp_line,
-                    )
-                    toks = [re.sub(r'^[\"\'\(]+|[\"\'\),.;:!?\]]+$', '', t).strip() for t in txt.split()]
-                    toks = [t for t in toks if t]
-                    if len(toks) == len(ln["boxes"]):
-                        for tok, (bx, by, bw, bh) in zip(toks, ln["boxes"]):
-                            if len(tok) >= 2 and any(c.isalpha() for c in tok):
-                                crop_bgr = img_bgr[max(0, by - 4):min(h, by + bh + 4), max(0, bx - 4):min(w, bx + bw + 4)]
-                                if _save_word_cutout(words_dir, manifest, tok, crop_bgr, ink_mode=ink_mode, prefix="work"):
-                                    words_added += 1
-                tmp_line.unlink(missing_ok=True)
-            except Exception as exc:
-                print(f"[Work Harvester] AI line pass skipped: {exc}")
+            except ImportError as exc:
+                print(f"[Work Harvester] Optional AI word pass unavailable ({exc}); continuing offline matching only.")
+                ai_lines_budget = 0
+                call_text_or_vision = None
+
+            if call_text_or_vision is not None:
+                try:
+                    tmp_line = words_dir / "_tmp_ai_line.png"
+                    for ln in lines:
+                        if ai_lines_budget <= 0 or len(ln["boxes"]) < 2:
+                            break
+                        x1 = max(0, min(b[0] for b in ln["boxes"]) - 8)
+                        y1 = max(0, min(b[1] for b in ln["boxes"]) - 8)
+                        x2 = min(w, max(b[0] + b[2] for b in ln["boxes"]) + 8)
+                        y2 = min(h, max(b[1] + b[3] for b in ln["boxes"]) + 8)
+                        cv2.imwrite(str(tmp_line), img_bgr[y1:y2, x1:x2])
+                        ai_lines_budget -= 1
+                        txt = call_text_or_vision(
+                            api_cfg["api_provider"],
+                            api_cfg.get("api_key", ""),
+                            api_cfg.get("api_model", ""),
+                            "Transcribe this single line of handwriting accurately with normal spaces. Reply ONLY with the exact plain text.",
+                            base_url=api_cfg.get("api_base_url", ""),
+                            image_path=tmp_line,
+                        )
+                        toks = [re.sub(r'^[\"\'\(]+|[\"\'\),.;:!?\]]+$', '', t).strip() for t in txt.split()]
+                        toks = [t for t in toks if t]
+                        if len(toks) == len(ln["boxes"]):
+                            for tok, (bx, by, bw, bh) in zip(toks, ln["boxes"]):
+                                if len(tok) >= 2 and any(c.isalpha() for c in tok):
+                                    crop_bgr = img_bgr[max(0, by - 4):min(h, by + bh + 4), max(0, bx - 4):min(w, bx + bw + 4)]
+                                    if _save_word_cutout(words_dir, manifest, tok, crop_bgr, ink_mode=ink_mode, prefix="work"):
+                                        words_added += 1
+                    tmp_line.unlink(missing_ok=True)
+                except Exception as exc:
+                    print(f"[Work Harvester] AI line pass skipped: {exc}")
 
     # 4. Also reuse labeled words from data/processed_dataset/labels.txt if user ran Option B prep
     proc_dir = glyph_dir.parent / "processed_dataset"
@@ -806,7 +913,7 @@ def harvest_samples_from_work(
                 continue
             src_w = proc_dir / "words" / fname_w
             if src_w.exists():
-                crop_bgr = cv2.imread(str(src_w))
+                crop_bgr = _load_bgr_image(src_w, max_dim=0)
                 if crop_bgr is not None and len(manifest.get(label_w, [])) < 3:
                     if _save_word_cutout(words_dir, manifest, label_w, crop_bgr, ink_mode=ink_mode, prefix="work"):
                         words_added += 1

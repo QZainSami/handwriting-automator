@@ -107,6 +107,115 @@ def recolor_glyph_rgba(img: Image.Image, target_rgb: Tuple[int, int, int]) -> Im
     return Image.fromarray(arr.astype(np.uint8), mode="RGBA")
 
 
+def _sanitize_glyph_rgba(img: Image.Image, allow_dots: bool = True) -> Image.Image:
+    """
+    Trims stray translucent dust specks (preventing letters like 'u' from floating due to
+    bottom box padding), re-crops tightly to solid ink, and smoothly boosts washed-out
+    thin stylus/pad strokes without altering dark ballpoint strokes.
+    """
+    arr = np.array(img.convert("RGBA"))
+    h, w = arr.shape[:2]
+    if h < 2 or w < 2:
+        return img
+    alpha = arr[:, :, 3].copy()
+    alpha[alpha <= 24] = 0
+
+    if not allow_dots and h >= 10 and w >= 10:
+        num_l, labels, stats, _ = cv2.connectedComponentsWithStats((alpha > 24).astype(np.uint8), connectivity=8)
+        if num_l > 2:
+            areas = stats[:, cv2.CC_STAT_AREA]
+            max_area = int(np.max(areas[1:]))
+            if max_area >= 20:
+                keep = areas >= max(10, int(max_area * 0.035))
+                keep[0] = False
+                if np.any(keep):
+                    alpha[~keep[labels]] = 0
+
+    nz = alpha[alpha > 24]
+    if nz.size == 0:
+        return img
+    p92 = float(np.percentile(nz, 92))
+    if 20.0 < p92 < 210.0:
+        alpha = np.clip(alpha.astype(np.float32) * min(2.2, 225.0 / p92), 0, 255).astype(np.uint8)
+    arr[:, :, 3] = alpha
+
+    coords = cv2.findNonZero((alpha > 26).astype(np.uint8))
+    if coords is None:
+        return Image.fromarray(arr, mode="RGBA")
+    bx, by, bw, bh = cv2.boundingRect(coords)
+    x1, y1 = max(0, bx - 1), max(0, by - 1)
+    x2, y2 = min(w, bx + bw + 1), min(h, by + bh + 1)
+    return Image.fromarray(arr[y1:y2, x1:x2], mode="RGBA")
+
+
+def _harmonize_glyph_ink(img: Image.Image, anchor_rgb: Tuple[int, int, int]) -> Image.Image:
+    """
+    Smoothly brings starkly mismatched work-harvested or multi-pen glyph colors into
+    cohesive ink darkness & hue when using 'original' pen color.
+    """
+    arr = np.array(img.convert("RGBA"))
+    mask = arr[:, :, 3] > 60
+    if not np.any(mask):
+        return img
+    med = np.median(arr[mask][:, :3], axis=0)
+    dist = float(np.linalg.norm(med - np.array(anchor_rgb, dtype=np.float32)))
+    if dist > 58.0:
+        return recolor_glyph_rgba(img, anchor_rgb)
+    return img
+
+
+def _detect_writable_x_bounds(img_bgr: np.ndarray, requested_side: str) -> tuple:
+    """
+    Detects dark spiral wire coils, punched holes, and desk margins directly from template
+    pixels so handwriting never overflows over spiral rings regardless of filename.
+    Returns (left_m, right_m, effective_side).
+    """
+    h, w = img_bgr.shape[:2]
+    gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY)
+    band = gray[int(h * 0.22):int(h * 0.82), :]
+    paper_med = float(np.median(band[:, int(w * 0.34):int(w * 0.66)]))
+
+    # Sample column darkness smoothly; horizontal ruled lines affect all columns mildly, whereas
+    # spiral coils/holes/desk drop column 12th percentile or median well below clean paper.
+    col_p12 = np.percentile(band, 12, axis=0)
+    col_med = np.median(band, axis=0)
+    bad_cols = (col_p12 < (paper_med - 42.0)) | (col_med < (paper_med - 30.0))
+
+    left_scan_end = int(w * 0.24)
+    right_scan_start = int(w * 0.76)
+
+    bad_left_idxs = np.where(bad_cols[:left_scan_end])[0]
+    bad_right_idxs = np.where(bad_cols[right_scan_start:])[0] + right_scan_start
+
+    # Contiguous inward extent of outer clutter/spiral
+    bad_left = int(bad_left_idxs.max()) if bad_left_idxs.size >= 4 else 0
+    bad_right = int(bad_right_idxs.min()) if bad_right_idxs.size >= 4 else w
+
+    pad_inward = int(w * 0.032)
+    right_spiral_heavy = (w - bad_right) > int(w * 0.085) and (w - bad_right) > bad_left * 1.25
+    left_spiral_heavy = bad_left > int(w * 0.085) and bad_left > (w - bad_right) * 1.25
+
+    if right_spiral_heavy:
+        effective_side = "left"
+        left_m = max(int(w * 0.065), bad_left + int(w * 0.025) if bad_left > 0 else int(w * 0.065))
+        right_m = min(int(w * 0.835), bad_right - pad_inward)
+    elif left_spiral_heavy:
+        effective_side = "right"
+        left_m = max(int(w * 0.165), bad_left + pad_inward)
+        right_m = min(int(w * 0.92), bad_right - int(w * 0.025) if bad_right < w else int(w * 0.92))
+    else:
+        effective_side = requested_side if requested_side in ("left", "right") else "left"
+        default_l = int(w * 0.065) if effective_side == "left" else int(w * 0.17)
+        default_r = int(w * 0.835) if effective_side == "left" else int(w * 0.92)
+        left_m = max(default_l, (bad_left + int(w * 0.028)) if bad_left > 0 else default_l)
+        right_m = min(default_r, (bad_right - int(w * 0.028)) if bad_right < w else default_r)
+
+    if right_m <= left_m + int(w * 0.35):
+        left_m = int(w * 0.08)
+        right_m = int(w * 0.88)
+    return left_m, right_m, effective_side
+
+
 def find_input_document(requested_path: str = None) -> Path:
     """
     Locates the input document. If requested_path exists, use it.
@@ -405,7 +514,14 @@ def _parse_text_sequence_to_items(raw_lines: list, diagram_mode: str = "auto") -
                         i = j
                         continue
 
-        # 7. Markdown headings (# / ## / ###) or standard prose line
+        # 7. Markdown Setext headings (==== / ---- underlines) or horizontal divider rules
+        if re.match(r"^(={3,}|-{3,}|_{3,}|\*{3,})$", raw):
+            if (raw.startswith("=") or raw.startswith("-")) and items and items[-1]["type"] == "text" and len(items[-1]["text"]) <= 85:
+                items[-1]["is_heading"] = True
+            i += 1
+            continue
+
+        # 8. Markdown headings (# / ## / ###) or standard prose line
         m_md_hdr = re.match(r"^#{1,4}\s+(.+)$", raw)
         is_md_hdr = bool(m_md_hdr)
         raw_clean_src = m_md_hdr.group(1) if m_md_hdr else raw
@@ -1197,6 +1313,9 @@ class AuthenticHandwritingEngine:
         self.word_glyphs = defaultdict(list)
         self.last_used_indices = defaultdict(int)
         self._fallback_cache: dict = {}
+        self._desc_ratio_cache: dict = {}
+        self.ref_cap_h = 80.0
+        self.x_height_ratio = 0.66
         self.calibrated_slant = 0.0
         self.calibrated_spacing_mult = 1.0
         self.style_profile_pages = 0
@@ -1256,15 +1375,21 @@ class AuthenticHandwritingEngine:
         digit_dir = self.glyph_base_dir / "digits"
         sym_dir = self.glyph_base_dir / "symbols"
 
-        def _prep_glyph(p: Path) -> Image.Image:
+        dotted_stems = {
+            "i", "j", "dot", "comma", "exclam", "question", "colon", "semicolon",
+            "percent", "divide", "bullet", "equal", "quote", "squote", "asterisk", "tilde", "5",
+        }
+
+        def _prep_glyph(p: Path, allow_dots: bool = True) -> Image.Image:
             im = Image.open(p).convert("RGBA")
+            im = _sanitize_glyph_rgba(im, allow_dots=allow_dots)
             if self.pen_rgb is not None:
                 im = recolor_glyph_rgba(im, self.pen_rgb)
             return im
 
         if upper_dir.exists():
             for p in sorted(upper_dir.glob("*.png")):
-                img = _prep_glyph(p)
+                img = _prep_glyph(p, allow_dots=False)
                 stem = p.stem
                 base = stem.split("_")[0]
                 self.upper_glyphs[base].append(img)
@@ -1273,20 +1398,20 @@ class AuthenticHandwritingEngine:
 
         if lower_dir.exists():
             for p in sorted(lower_dir.glob("*.png")):
-                img = _prep_glyph(p)
                 stem = p.stem
+                base = stem.split("_")[0]
+                img = _prep_glyph(p, allow_dots=(base in dotted_stems))
                 if stem.startswith("r_"):
                     self.lower_glyphs[stem].append(img)
                     self.lower_glyphs["r"].append(img)
                 else:
-                    base = stem.split("_")[0]
                     self.lower_glyphs[base].append(img)
                     if stem != base:
                         self.lower_glyphs[stem].append(img)
 
         if digit_dir.exists():
             for p in sorted(digit_dir.glob("*.png")):
-                img = _prep_glyph(p)
+                img = _prep_glyph(p, allow_dots=False)
                 stem = p.stem
                 base = stem.split("_")[0]
                 self.digit_glyphs[base].append(img)
@@ -1295,9 +1420,9 @@ class AuthenticHandwritingEngine:
 
         if sym_dir.exists():
             for p in sorted(sym_dir.glob("*.png")):
-                img = _prep_glyph(p)
                 stem = p.stem
                 base = stem.split("_")[0]
+                img = _prep_glyph(p, allow_dots=(base in dotted_stems))
                 self.symbol_glyphs[base].append(img)
                 if stem != base:
                     self.symbol_glyphs[stem].append(img)
@@ -1340,8 +1465,26 @@ class AuthenticHandwritingEngine:
                 px = arr[arr[:, :, 3] > 90][:, :3]
                 if len(px) > 0:
                     self.active_ink_rgb = tuple(int(v) for v in np.median(px, axis=0))
+            for g_map in (self.upper_glyphs, self.lower_glyphs, self.digit_glyphs, self.symbol_glyphs):
+                for gk in list(g_map.keys()):
+                    g_map[gk] = [_harmonize_glyph_ink(gi, self.active_ink_rgb) for gi in g_map[gk]]
         if self.heading_pen_rgb is None:
             self.active_heading_rgb = self.active_ink_rgb
+
+        # Compute typographic reference cap-height & x-height from user's own extracted glyphs
+        # (fixes undersized writing-pad boxes and giant/tiny work-harvested variants cleanly).
+        cap_hs = [
+            lst[0].height for ch_k, lst in self.upper_glyphs.items()
+            if len(ch_k) == 1 and ch_k.isupper() and lst
+        ]
+        if cap_hs:
+            self.ref_cap_h = float(np.clip(np.median(cap_hs), 32.0, 220.0))
+        x_hs = [
+            lst[0].height for ch_k, lst in self.lower_glyphs.items()
+            if len(ch_k) == 1 and ch_k in "acemnorsuvwxz" and lst
+        ]
+        if x_hs:
+            self.x_height_ratio = float(np.clip(np.median(x_hs) / max(24.0, self.ref_cap_h), 0.56, 0.78))
 
         total_u = sum(len(v) for v in self.upper_glyphs.values())
         total_l = sum(len(v) for v in self.lower_glyphs.values())
@@ -1512,6 +1655,9 @@ class AuthenticHandwritingEngine:
         """Splits a math token with ^ / _ into [('base'|'sup'|'sub', text), ...] without breaking snake_case."""
         if literal_symbols or ("^" not in word and "_" not in word):
             return None
+        # Guard technical snake_case tokens like x86_64 / utf_8 / win_32 while preserving x_1, CO_2, H_2SO_4
+        if "^" not in word and "{" not in word and re.search(r"(?:[0-9]|[a-z]{2,})_[0-9]+", word):
+            return None
         pat = re.compile(
             r"(\^\{[^}]+\}|\^[+-]?[0-9]+|\^[A-Za-z](?![A-Za-z0-9_])"
             r"|_\{[^}]+\}|_[0-9]+|_[A-Za-z](?![A-Za-z0-9_]))"
@@ -1536,6 +1682,132 @@ class AuthenticHandwritingEngine:
         if pos < len(word):
             segs.append(("base", word[pos:]))
         return segs if any(k in ("sup", "sub") for k, _ in segs) else None
+
+    def _estimate_descender_ratio(self, ch: str, g_img: Image.Image, default_desc: float) -> float:
+        """
+        Measures where the upper oval/fork meets the descending tail on g, p, q, y so
+        the main body aligns with neighboring x-height letters while the tail drops below the line.
+        """
+        key = (ch, id(g_img))
+        if key in self._desc_ratio_cache:
+            return self._desc_ratio_cache[key]
+        if ch not in ("g", "p", "q", "y"):
+            return default_desc
+
+        alpha = np.asarray(g_img)[:, :, 3]
+        h, w = alpha.shape
+        if h < 14 or w < 4:
+            self._desc_ratio_cache[key] = default_desc
+            return default_desc
+
+        fg = alpha > 40
+        row_has = np.any(fg, axis=1)
+        row_spans = np.zeros(h, dtype=np.int32)
+        for r in range(h):
+            if row_has[r]:
+                cols = np.where(fg[r])[0]
+                row_spans[r] = int(cols[-1] - cols[0] + 1)
+
+        top_zone = row_spans[int(h * 0.14):int(h * 0.65)]
+        max_upper = int(np.max(top_zone)) if top_zone.size > 0 else 0
+        if max_upper >= 6:
+            waist_y = None
+            for r in range(int(h * 0.78), int(h * 0.40), -1):
+                if row_spans[r] >= max(3, int(round(max_upper * 0.46))):
+                    waist_y = r
+                    break
+            if waist_y is not None and waist_y < int(h * 0.80):
+                has_tail = bool(np.any(row_spans[min(h - 1, waist_y + 2):int(h * 0.94)] > 0))
+                if has_tail:
+                    raw_desc = float(np.clip((h - waist_y) / float(h), 0.24, 0.48))
+                    res = 0.65 * raw_desc + 0.35 * default_desc
+                    self._desc_ratio_cache[key] = res
+                    return res
+
+        self._desc_ratio_cache[key] = default_desc
+        return default_desc
+
+    def _scale_and_metrics_for_char(
+        self,
+        ch: str,
+        g_img: Image.Image,
+        target_cap_height: int,
+        base_desc: float,
+        base_high: float,
+    ) -> tuple:
+        """
+        Normalizes individual glyph scale by typographic class (caps, x-height, ascenders,
+        descenders, punctuation) so writing-pad & work-harvested variants match seamlessly.
+        Returns (gw, gh, desc_ratio, high_ratio).
+        """
+        cap_h = float(target_cap_height)
+        x_h = cap_h * self.x_height_ratio
+        raw_w = max(1, g_img.width)
+        raw_h = max(1, g_img.height)
+        aspect = raw_w / float(raw_h)
+        h0 = raw_h * (cap_h / max(24.0, self.ref_cap_h))
+
+        def _clamp(v: float, lo: float, hi: float) -> float:
+            return float(max(lo, min(hi, v)))
+
+        desc_r = base_desc
+        high_r = base_high
+        if ch.isupper():
+            gh = _clamp(h0, 0.86 * cap_h, 1.14 * cap_h)
+        elif ch.isdigit():
+            gh = _clamp(h0, 0.80 * cap_h, 1.06 * cap_h)
+        elif ch in "acemnorsuvwxz":
+            gh = _clamp(h0, 0.84 * x_h, 1.16 * x_h)
+        elif ch == "i":
+            gh = _clamp(h0, 1.04 * x_h, 1.06 * cap_h)
+        elif ch in "bdhkltf":
+            lo = 0.72 * cap_h if ch == "t" else 0.82 * cap_h
+            hi = 1.02 * cap_h if ch == "t" else 1.10 * cap_h
+            gh = _clamp(h0, lo, hi)
+        elif ch in "gjpqy":
+            lo = 0.92 * cap_h if ch == "j" else 0.88 * cap_h
+            hi = 1.30 * cap_h if ch == "j" else 1.24 * cap_h
+            gh = _clamp(h0, lo, hi)
+            desc_r = self._estimate_descender_ratio(ch, g_img, base_desc)
+            above = gh * (1.0 - desc_r)
+            ab_lo = 0.95 * x_h if ch == "j" else 0.78 * x_h
+            ab_hi = 1.38 * x_h if ch == "j" else 1.18 * x_h
+            above_c = _clamp(above, ab_lo, ab_hi)
+            desc_r = float(np.clip(1.0 - (above_c / max(2.0, gh)), 0.20, 0.54))
+        elif ch == "_":
+            gh = _clamp(h0, max(2.0, 0.06 * cap_h), 0.14 * cap_h)
+            desc_r = 0.04
+            high_r = 0.0
+        elif ch == ".":
+            gh = _clamp(h0, max(2.0, 0.09 * cap_h), 0.22 * cap_h)
+            desc_r = 0.0
+            high_r = 0.0
+        elif ch == ",":
+            gh = _clamp(h0, 0.20 * cap_h, 0.36 * cap_h)
+            desc_r = 0.52
+            high_r = 0.0
+        elif ch == "-":
+            gh = _clamp(h0, max(2.0, 0.06 * cap_h), 0.18 * cap_h)
+            desc_r = 0.0
+            high_r = 0.32
+        elif ch in "<>":
+            gh = _clamp(h0, 0.36 * cap_h, 0.56 * cap_h)
+            high_r = 0.16
+        elif ch in "=+~":
+            lo = 0.36 * cap_h if ch == "+" else 0.24 * cap_h
+            hi = 0.68 * cap_h if ch == "+" else 0.44 * cap_h
+            gh = _clamp(h0, lo, hi)
+            high_r = 0.24 if ch == "=" else base_high
+        elif ch in "()[]{}|/":
+            gh = _clamp(h0, 0.86 * cap_h, 1.15 * cap_h)
+            desc_r = 0.14 if ch in "()[]{}" else 0.08
+            high_r = 0.0
+        else:
+            gh = max(2.0, h0)
+
+        gh_i = max(2, int(round(gh)))
+        gw_i = max(2, int(round(gh_i * aspect)))
+        return gw_i, gh_i, desc_r, high_r
 
     def _finalize_word_image(self, word_img: Image.Image, baseline_y: int, ink_rgb=None, bold: bool = False) -> tuple:
         """Applies final ink color override, bold double-stroke pressure, and ballpoint micro-physics."""
@@ -1659,7 +1931,7 @@ class AuthenticHandwritingEngine:
                         base_y = base_y - min_y
                 return self._finalize_word_image(w_scaled, base_y, ink_rgb=target_ink, bold=bold)
 
-        # Base glyph cap height in scanned dataset is ~80px
+        # Page-scale factor (relative to standard ~80px target cap size) for layout kerning/arcs/bridges
         scale_factor = target_cap_height / 80.0
 
         # Choose a dominant 'r' variant for this word or sample naturally
@@ -1672,13 +1944,14 @@ class AuthenticHandwritingEngine:
         prev_ch = None
         for ch in word:
             is_repeated = (ch == prev_ch)
-            g_img, desc_ratio, high_ratio = self.get_char_glyph(ch, r_choice=word_r_choice, is_repeated=is_repeated)
+            g_img, base_desc, base_high = self.get_char_glyph(ch, r_choice=word_r_choice, is_repeated=is_repeated)
             prev_ch = ch
             if g_img is None:
                 continue
 
-            gw = max(2, int(round(g_img.width * scale_factor)))
-            gh = max(2, int(round(g_img.height * scale_factor)))
+            gw, gh, desc_ratio, high_ratio = self._scale_and_metrics_for_char(
+                ch, g_img, target_cap_height, base_desc, base_high
+            )
             scaled_g = g_img.resize((gw, gh), Image.LANCZOS)
 
             # Human micro-jitter + progressive hand fatigue slant
@@ -1742,8 +2015,9 @@ class AuthenticHandwritingEngine:
             char_y = int(base_ref_y - item["above"] + slope_dy + arc_dy + bj)
 
             placements.append((item["img"], char_x, char_y, item["ch"]))
-            # Natural stroke overlap
-            curr_x = char_x + item["w"] - int(3 * scale_factor)
+            # Natural stroke overlap (capped on narrow punctuation like ',', '.', 'i' so they never collide)
+            overlap = min(int(round(3.0 * (target_cap_height / 80.0))), max(0, int(round(item["w"] * 0.16))))
+            curr_x = char_x + item["w"] - overlap
 
         all_min_y = min(cy for _, _, cy, _ in placements)
         all_max_y = max(cy + img.height for img, _, cy, _ in placements)
@@ -1862,15 +2136,9 @@ def analyze_template_profile(template_path: Path, page_side: str = "left") -> Te
     h, w = img_bgr.shape[:2]
     gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY)
 
-    # Margin offsets:
-    # On Left pages, outer margin is on the left; spiral is on the right side.
-    # On Right pages, spiral is on the left side; outer margin is on the right.
-    if page_side == "left":
-        left_m = int(w * 0.065)  # Matches user handwriting start position (~0.06*w)
-        right_m = int(w * 0.835)  # Natural margin clearing right-side spiral holes (~0.90*w)
-    else:
-        left_m = int(w * 0.17)   # Kept comfortably close to spiral (~0.17*w) while clearing coils & holes
-        right_m = int(w * 0.92)
+    # Auto-detect real spiral wire coils, punched holes & desk borders from image pixels
+    # so writing margins stay strictly inside clean ruled paper regardless of filename.
+    left_m, right_m, effective_side = _detect_writable_x_bounds(img_bgr, page_side)
 
     xc = int(w * 0.50)
     strip_c = np.mean(gray[:, xc - 25:xc + 25], axis=1)
@@ -1924,7 +2192,7 @@ def analyze_template_profile(template_path: Path, page_side: str = "left") -> Te
 
     return TemplateProfile(
         path=template_path,
-        side=page_side,
+        side=effective_side,
         line_curves=line_curves,
         left_margin=left_m,
         right_margin=right_m,
@@ -2301,17 +2569,17 @@ def main():
     template_profiles = {}
     for p in left_templates:
         prof = analyze_template_profile(p, page_side="left")
-        template_profiles[p] = prof
-        print(f"  - (LEFT)  {p.name}: {len(prof.ruled_lines)} lines | Spacing: {prof.line_spacing}px | First line: y={prof.ruled_lines[0]}")
+        template_profiles[(p, "left")] = prof
+        print(f"  - (LEFT)  {p.name}: {len(prof.ruled_lines)} lines | Spacing: {prof.line_spacing}px | Margins: [{prof.left_margin}..{prof.right_margin}] ({prof.side})")
     for p in right_templates:
         prof = analyze_template_profile(p, page_side="right")
-        template_profiles[p] = prof
-        print(f"  - (RIGHT) {p.name}: {len(prof.ruled_lines)} lines | Spacing: {prof.line_spacing}px | First line: y={prof.ruled_lines[0]}")
+        template_profiles[(p, "right")] = prof
+        print(f"  - (RIGHT) {p.name}: {len(prof.ruled_lines)} lines | Spacing: {prof.line_spacing}px | Margins: [{prof.left_margin}..{prof.right_margin}] ({prof.side})")
     for p in custom_seq:
-        if p not in template_profiles:
-            s_side = "right" if "right" in p.name.lower() else "left"
+        s_side = "right" if "right" in p.name.lower() else "left"
+        if (p, s_side) not in template_profiles:
             prof = analyze_template_profile(p, page_side=s_side)
-            template_profiles[p] = prof
+            template_profiles[(p, s_side)] = prof
             print(f"  - (CUSTOM {s_side.upper()}) {p.name}: {len(prof.ruled_lines)} lines | Spacing: {prof.line_spacing}px")
 
     cover_prof = None
@@ -2319,7 +2587,7 @@ def main():
     if cover_template:
         print(f"[Cover Page] Initializing custom Page 1 template: {cover_template.name}")
         cover_prof = analyze_template_profile(cover_template, page_side="left")
-        template_profiles[cover_template] = cover_prof
+        template_profiles[(cover_template, "cover")] = cover_prof
         if args.start_line_p1 is not None:
             start_line_p1 = max(0, args.start_line_p1)
         else:
@@ -2382,21 +2650,23 @@ def main():
         elif custom_seq:
             t_path = custom_seq[seq_idx % len(custom_seq)]
             seq_idx += 1
-            prof = template_profiles[t_path]
+            s_side = "right" if "right" in t_path.name.lower() else "left"
+            prof = template_profiles[(t_path, s_side)]
             actual_side = prof.side
         else:
             if side is None:
-                actual_side = "right" if (seq_arg == "auto_rl" and seq_idx % 2 == 0) or (seq_arg == "auto_lr" and seq_idx % 2 == 1) else "left"
+                req_side = "right" if (seq_arg == "auto_rl" and seq_idx % 2 == 0) or (seq_arg == "auto_lr" and seq_idx % 2 == 1) else "left"
             else:
-                actual_side = side
+                req_side = side
             seq_idx += 1
-            if actual_side == "left":
+            if req_side == "left":
                 t_path = left_templates[left_idx % len(left_templates)]
                 left_idx += 1
             else:
                 t_path = right_templates[right_idx % len(right_templates)]
                 right_idx += 1
-            prof = template_profiles[t_path]
+            prof = template_profiles[(t_path, req_side)]
+            actual_side = prof.side
 
         page_arr = np.array(Image.open(t_path).convert("RGB"))
         print(f"\n  >>> [Page {page_num}] Switched to {actual_side.upper()} Notebook Page ({t_path.name})")
@@ -2681,9 +2951,9 @@ def main():
                 overflow = (current_x + word_w) - current_prof.right_margin
                 squeeze_factor = (current_prof.right_margin - current_x) / float(word_w)
 
-                # If word barely overflows (by <= 20%) and is short/medium length, squeeze slightly to fit
-                if 0.84 <= squeeze_factor < 1.0 and len(clean_w) <= 8 and (current_x + word_w) <= current_prof.right_margin + 60:
-                    sq_w = max(2, int(round(word_w * squeeze_factor)))
+                # If word barely overflows (by <= 15%) and is short/medium length, squeeze strictly inside right_margin
+                if 0.85 <= squeeze_factor < 1.0 and len(clean_w) <= 8:
+                    sq_w = max(2, min(current_prof.right_margin - current_x, int(round(word_w * squeeze_factor))))
                     w_img = w_img.resize((sq_w, w_img.height), Image.LANCZOS)
                     word_w = sq_w
                 else:
@@ -2723,6 +2993,12 @@ def main():
                     if res is not None:
                         w_img, w_base = res
                         word_w = w_img.width
+                        avail_line_w = max(60, current_prof.right_margin - int(current_x))
+                        if word_w > avail_line_w:
+                            sc_fit = avail_line_w / float(word_w)
+                            w_img = w_img.resize((avail_line_w, max(6, int(round(w_img.height * sc_fit)))), Image.LANCZOS)
+                            w_base = int(round(w_base * sc_fit))
+                            word_w = w_img.width
 
             # Align word directly onto the notebook ruled line at its exact X position
             line_y = current_prof.get_line_y(current_line_idx, int(current_x))

@@ -331,11 +331,14 @@ def _stage_bundled_repo() -> Path:
         "diffusionpen_infer.py", "evaluate_option_b.py", "setup_glyphs.py", "dsa_diagram_renderer.py",
         "download_weights.py", "generate_specimen_pdf.py",
         "requirements.txt", "requirements_option_a.txt", "LICENSE",
+        "gui/__init__.py", "gui/api_helper.py",
     ]
     for fn in root_files:
         src = ROOT / fn
         if src.exists():
-            shutil.copy2(src, stage / fn)
+            dest = stage / fn
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dest)
 
     dp_src = ROOT / "DiffusionPen"
     if dp_src.exists():
