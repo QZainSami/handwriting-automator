@@ -485,21 +485,31 @@ class ShimmerProgressBar(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setFixedSize(170, 6)
+        self.setFixedSize(190, 7)
         self._phase = 0.0
         self._running = False
+        self._percent: Optional[int] = None
         self._timer = QTimer(self)
         self._timer.setInterval(16)
         self._timer.timeout.connect(self._tick)
 
     def start(self):
         self._running = True
+        self._percent = None
         self.show()
         if not self._timer.isActive():
             self._timer.start()
 
+    def set_progress(self, percent: Optional[int]):
+        if percent is None:
+            self._percent = None
+        else:
+            self._percent = max(0, min(100, int(percent)))
+        self.update()
+
     def stop(self):
         self._running = False
+        self._percent = None
         self._timer.stop()
         self.hide()
 
@@ -514,24 +524,46 @@ class ShimmerProgressBar(QWidget):
 
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor(Palette.CURRENT_LINE))
-        painter.drawRoundedRect(rect, 3, 3)
+        painter.drawRoundedRect(rect, 3.5, 3.5)
 
         if not self._running:
             return
 
         w = rect.width()
+        path = QPainterPath()
+        path.addRoundedRect(rect, 3.5, 3.5)
+        painter.setClipPath(path)
+
+        if self._percent is not None:
+            fill_w = max(6.0, w * (self._percent / 100.0)) if self._percent > 0 else 4.0
+            grad = QLinearGradient(0, 0, max(20.0, fill_w), 0)
+            grad.setColorAt(0.0, QColor(Palette.ACCENT))
+            grad.setColorAt(0.6, QColor(Palette.CYAN))
+            grad.setColorAt(1.0, QColor(Palette.GREEN))
+            painter.setBrush(grad)
+            painter.drawRoundedRect(QRectF(0, 0, fill_w, rect.height()), 3.5, 3.5)
+            # Subtle moving shimmer sheen across determinate bar
+            sheen_w = max(16.0, fill_w * 0.32)
+            sx = (fill_w + sheen_w) * self._phase - sheen_w
+            sheen = QLinearGradient(sx, 0, sx + sheen_w, 0)
+            sheen.setColorAt(0.0, QColor(255, 255, 255, 0))
+            sheen.setColorAt(0.5, QColor(255, 255, 255, 58))
+            sheen.setColorAt(1.0, QColor(255, 255, 255, 0))
+            painter.setBrush(sheen)
+            painter.drawRect(QRectF(0, 0, fill_w, rect.height()))
+            return
+
         seg_w = w * 0.45
         sx = (w + seg_w) * self._phase - seg_w
         grad = QLinearGradient(sx, 0, sx + seg_w, 0)
         grad.setColorAt(0.0, QColor(Palette.ACCENT))
         grad.setColorAt(0.5, QColor(Palette.CYAN))
         grad.setColorAt(1.0, QColor(Palette.GREEN))
-
-        path = QPainterPath()
-        path.addRoundedRect(rect, 3, 3)
-        painter.setClipPath(path)
         painter.setBrush(grad)
-        painter.drawRoundedRect(QRectF(sx, 0, seg_w, rect.height()), 3, 3)
+        painter.drawRoundedRect(QRectF(sx, 0, seg_w, rect.height()), 3.5, 3.5)
+
+
+AnimatedProgressBar = ShimmerProgressBar
 
 
 class SmoothScrollPage(QScrollArea):

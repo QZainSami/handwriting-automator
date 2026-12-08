@@ -264,6 +264,21 @@ def package_linux_bundle(png_path: Path):
         src = ROOT / fname
         if src.exists():
             shutil.copy2(src, tar_stage / fname)
+    for rel_extra in (
+        "engine/__init__.py",
+        "engine/image_io.py",
+        "engine/doc_parser.py",
+        "engine/template_analyzer.py",
+        "engine/page_effects.py",
+        "gui/__init__.py",
+        "gui/api_helper.py",
+        "gui/secret_store.py",
+    ):
+        src_e = ROOT / rel_extra
+        if src_e.exists():
+            dst_e = tar_stage / rel_extra
+            dst_e.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src_e, dst_e)
     for dname in ("data/raw_assignments", "data/blank_templates", "data/processed_dataset", "data/user_glyphs", "input_pdfs", "output_pages"):
         (tar_stage / dname).mkdir(parents=True, exist_ok=True)
 
@@ -331,7 +346,7 @@ def _stage_bundled_repo() -> Path:
         "diffusionpen_infer.py", "evaluate_option_b.py", "setup_glyphs.py", "dsa_diagram_renderer.py",
         "download_weights.py", "generate_specimen_pdf.py",
         "requirements.txt", "requirements_option_a.txt", "LICENSE",
-        "gui/__init__.py", "gui/api_helper.py",
+        "gui/__init__.py", "gui/api_helper.py", "gui/secret_store.py",
     ]
     for fn in root_files:
         src = ROOT / fn
@@ -339,6 +354,13 @@ def _stage_bundled_repo() -> Path:
             dest = stage / fn
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, dest)
+
+    eng_src = ROOT / "engine"
+    if eng_src.exists():
+        for fp in eng_src.glob("*.py"):
+            dest = stage / "engine" / fp.name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(fp, dest)
 
     dp_src = ROOT / "DiffusionPen"
     if dp_src.exists():

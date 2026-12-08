@@ -14,7 +14,7 @@ accelerate>=0.28.0
 huggingface_hub>=0.23.0
 
 # Document Analysis, OCR & Vision
-paddleocr>=2.7.0
+paddleocr>=2.7.0,<3.0.0
 paddlepaddle>=2.6.0; sys_platform == 'linux'
 paddlepaddle==2.6.2; sys_platform == 'win32'
 PyMuPDF>=1.23.0

@@ -10,8 +10,33 @@ permissions:
   contents: write
 
 jobs:
+  test:
+    name: Automated Test Suite (Pre-Release Gate)
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install headless Qt & OpenCV system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgl1 libegl1 libxkbcommon0 libfontconfig1 libdbus-1-3
+
+      - name: Set up Python 3.11 & uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.11"
+
+      - name: Run pytest suite
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          uv run --with-requirements requirements_option_a.txt --with pytest pytest -v tests/
+
   build-windows:
     name: Windows x64 (.exe)
+    needs: [test]
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -35,6 +60,7 @@ jobs:
 
   build-linux:
     name: Universal Linux x86_64 (AppImage & tar.gz)
+    needs: [test]
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout repository

@@ -1,0 +1,36 @@
+name: CI Automated Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test-linux:
+    name: Automated Test Suite (Ubuntu Linux)
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install headless Qt & OpenCV system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgl1 libegl1 libxkbcommon0 libfontconfig1 libdbus-1-3
+
+      - name: Set up Python 3.11 & uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.11"
+
+      - name: Compile-check & run pytest suite
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          uv run --with-requirements requirements_option_a.txt --with pytest python -m py_compile \
+            app.py build_exe.py setup_glyphs.py 3_render_on_template.py dsa_diagram_renderer.py \
+            1_prepare_dataset.py 2_finetune_model.py evaluate_option_b.py diffusionpen_infer.py \
+            engine/*.py gui/*.py tests/*.py
+          uv run --with-requirements requirements_option_a.txt --with pytest pytest -v tests/

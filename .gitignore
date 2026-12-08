@@ -20,6 +20,7 @@ develop-eggs/
 dist/
 *.AppImage
 *.tar.gz
+HandwritingAutomator.exe
 HandwritingAutomator-Linux-*
 HandwritingAutomator-Windows-*
 gui_config.json

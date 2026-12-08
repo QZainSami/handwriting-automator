@@ -25,7 +25,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
-APP_VERSION = "2.3.2"
+from gui.proc_runner import PreviewDaemonClient, kill_process_tree, run_command_streaming
+from gui.secret_store import load_api_key, save_api_key
+
+APP_VERSION = "2.4.0"
 
 OPTION_B_ROOT_FILES = {
     "1_prepare_dataset.py",
@@ -445,6 +448,8 @@ class AppBackend:
         self._active_proc: Optional[subprocess.Popen] = None
         self._cancel_requested = False
         self._lock = threading.Lock()
+        self._progress_cb: Optional[Callable[[int, str], None]] = None
+        self._preview_client = PreviewDaemonClient()
 
         self._gpu_probed = False
         self._cached_has_gpu = bool(self.config.get("_cached_has_gpu", False))
@@ -476,6 +481,7 @@ class AppBackend:
 
     def switch_workspace(self, new_workspace: Path, persist_pointer: bool = True, contain_env: bool = True):
         """Rebind this backend instance in-place to a new install/storage folder."""
+        self.shutdown_preview_daemon()
         new_ws = Path(new_workspace).expanduser().resolve()
         new_ws.mkdir(parents=True, exist_ok=True)
         self.workspace = new_ws
@@ -607,17 +613,32 @@ class AppBackend:
             "api_model": "gemini-2.5-flash",
             "api_base_url": "",
         }
+        migrated_plain = False
         if self.config_path.exists():
             try:
                 loaded = json.loads(self.config_path.read_text(encoding="utf-8"))
                 defaults.update(loaded)
+                if str(loaded.get("api_key", "")).strip():
+                    migrated_plain = True
+            except Exception:
+                pass
+        legacy_key = str(defaults.get("api_key", "")).strip()
+        defaults["api_key"] = load_api_key(self.cache_dir, fallback_plain=legacy_key)
+        if migrated_plain and defaults["api_key"]:
+            try:
+                to_clean = dict(defaults)
+                to_clean["api_key"] = ""
+                self.config_path.write_text(json.dumps(to_clean, indent=2), encoding="utf-8")
             except Exception:
                 pass
         return defaults
 
     def save_config(self):
         self.cache_dir.mkdir(parents=True, exist_ok=True)
-        self.config_path.write_text(json.dumps(self.config, indent=2), encoding="utf-8")
+        save_api_key(self.cache_dir, str(self.config.get("api_key", "")))
+        to_write = dict(self.config)
+        to_write["api_key"] = ""
+        self.config_path.write_text(json.dumps(to_write, indent=2), encoding="utf-8")
 
     def find_venv_python(self) -> Optional[Path]:
         if sys.platform == "win32":
@@ -1017,6 +1038,27 @@ class AppBackend:
             reverse=True,
         )
 
+    @staticmethod
+    def _strip_conflicting_template_prefix(filename: str, new_prefix: str) -> str:
+        """Strips existing left_/right_/cover_ prefixes when importing into Blank Templates."""
+        role_prefixes = ("cover_page_", "first_page_", "cover_", "page1_", "p1_", "left_", "right_")
+        if new_prefix.lower() not in role_prefixes:
+            return filename
+        p = Path(filename)
+        stem = p.stem
+        changed = True
+        while changed:
+            changed = False
+            low = stem.lower()
+            for rp in role_prefixes:
+                if low.startswith(rp) and len(stem) > len(rp):
+                    stem = stem[len(rp):]
+                    changed = True
+                    break
+        if stem.lower() in ("left", "right", "cover", "cover_page", "p1", "page1"):
+            stem = "page"
+        return f"{new_prefix}{stem}{p.suffix}"
+
     def import_files_to(self, files: List[str], dest_subdir: str, prefix: str = "", unique: bool = False) -> List[Path]:
         dest = self.workspace / dest_subdir
         dest.mkdir(parents=True, exist_ok=True)
@@ -1025,7 +1067,10 @@ class AppBackend:
             src = Path(f)
             if not src.exists():
                 continue
-            target_name = f"{prefix}{src.name}" if prefix and not src.name.lower().startswith(prefix.lower()) else src.name
+            if prefix:
+                target_name = self._strip_conflicting_template_prefix(src.name, prefix)
+            else:
+                target_name = src.name
             target = dest / target_name
             if unique and target.exists() and src.resolve() != target.resolve():
                 idx = 2
@@ -1059,7 +1104,7 @@ class AppBackend:
         return "lower", ch.lower()
 
     @staticmethod
-    def extract_ink_qimage(src_image) -> "QImage":
+    def extract_ink_qimage(src_image, return_bbox: bool = False):
         """Strip white/light paper background from a QImage (photo or drawing canvas) -> tight RGBA ink."""
         from PySide6.QtCore import Qt
         from PySide6.QtGui import QColor, QImage
@@ -1114,11 +1159,23 @@ class AppBackend:
         y1 = max(0, min_y - 3)
         x2 = min(w - 1, max_x + 3)
         y2 = min(h - 1, max_y + 3)
-        return img.copy(x1, y1, (x2 - x1 + 1), (y2 - y1 + 1))
+        cropped = img.copy(x1, y1, (x2 - x1 + 1), (y2 - y1 + 1))
+        if return_bbox:
+            return cropped, (int(x1), int(y1), int(x2), int(y2))
+        return cropped
+
+    @staticmethod
+    def _load_qimage_exif(qimg_or_path):
+        from PySide6.QtGui import QImage, QImageReader
+
+        if isinstance(qimg_or_path, (str, Path)):
+            reader = QImageReader(str(qimg_or_path))
+            reader.setAutoTransform(True)
+            im = reader.read()
+            return im if not im.isNull() else QImage(str(qimg_or_path))
+        return qimg_or_path
 
     def save_char_variation(self, ch: str, qimg_or_path) -> Path:
-        from PySide6.QtGui import QImage
-
         if not ch or len(ch.strip()) != 1:
             raise ValueError("Enter exactly 1 character for a character variation.")
         ch = ch.strip()
@@ -1126,7 +1183,7 @@ class AppBackend:
         out_dir = self.workspace / "data" / "user_glyphs" / sub
         out_dir.mkdir(parents=True, exist_ok=True)
 
-        img = QImage(str(qimg_or_path)) if isinstance(qimg_or_path, (str, Path)) else qimg_or_path
+        img = self._load_qimage_exif(qimg_or_path)
         tight = self.extract_ink_qimage(img)
 
         idx = 1
@@ -1136,16 +1193,38 @@ class AppBackend:
         tight.save(str(out_path), "PNG")
         return out_path
 
-    def save_base_glyph(self, sub: str, stem: str, qimg_or_path) -> Path:
+    def save_base_glyph(self, sub: str, stem: str, qimg_or_path, pad_baseline_fraction: float = 0.0) -> Path:
         """Overwrites a specific core calibration glyph file directly (Cell-by-Cell Glyph Inspector)."""
-        from PySide6.QtGui import QImage
-
-        out_dir = self.workspace / "data" / "user_glyphs" / sub
+        ug_dir = self.workspace / "data" / "user_glyphs"
+        out_dir = ug_dir / sub
         out_dir.mkdir(parents=True, exist_ok=True)
-        img = QImage(str(qimg_or_path)) if isinstance(qimg_or_path, (str, Path)) else qimg_or_path
-        tight = self.extract_ink_qimage(img)
+        img = self._load_qimage_exif(qimg_or_path)
+        src_h = max(1, img.height())
+        tight, bbox = self.extract_ink_qimage(img, return_bbox=True)
         out_path = out_dir / f"{stem}.png"
         tight.save(str(out_path), "PNG")
+
+        if pad_baseline_fraction > 0.0 and bbox is not None:
+            _x1, y1, _x2, y2 = bbox
+            ink_h = max(1, y2 - y1 + 1)
+            base_y = float(src_h) * float(pad_baseline_fraction)
+            base_ratio = (base_y - float(y1)) / float(ink_h)
+            if 0.22 <= base_ratio <= 1.45:
+                metrics_p = ug_dir / "glyph_metrics.json"
+                gm = {}
+                if metrics_p.exists():
+                    try:
+                        gm = json.loads(metrics_p.read_text(encoding="utf-8"))
+                    except Exception:
+                        gm = {}
+                if not isinstance(gm, dict):
+                    gm = {}
+                gm[f"{sub}/{stem}"] = {
+                    "baseline_ratio": round(float(base_ratio), 4),
+                    "ink_h": int(ink_h),
+                    "ink_w": int(tight.width()),
+                }
+                metrics_p.write_text(json.dumps(gm, indent=2), encoding="utf-8")
         return out_path
 
     def delete_base_glyph(self, sub: str, stem: str):
@@ -1229,6 +1308,61 @@ class AppBackend:
             cells.append((disp, "symbols", stem, p, p.exists()))
         return cells
 
+    def inspect_glyph_quality(self) -> Dict[str, str]:
+        """
+        Inspects all 79 core calibration cells and returns a mapping of 'sub/stem' -> warning reason
+        for missing, corrupt, faint/low-opacity, tiny speck, or multi-letter bleed cells.
+        """
+        from PySide6.QtGui import QImage
+
+        cells = self.list_base_glyph_cells()
+        warnings: Dict[str, str] = {}
+        letter_heights: List[int] = []
+        stats_cache: List[Tuple[str, str, str, int, int, int, int]] = []
+
+        for disp, sub, stem, p, exists in cells:
+            key = f"{sub}/{stem}"
+            if not exists:
+                warnings[key] = f"Missing '{disp}' — draw or upload it below"
+                continue
+            qim = QImage(str(p))
+            if qim.isNull() or qim.width() < 2 or qim.height() < 2:
+                warnings[key] = f"Corrupt image for '{disp}' — replace below"
+                continue
+            qim = qim.convertToFormat(QImage.Format.Format_RGBA8888)
+            w, h = qim.width(), qim.height()
+            ptr = qim.constBits()
+            raw = bytes(ptr[: w * h * 4])
+            alphas = raw[3::4]
+            ink_px = sum(1 for a in alphas if a > 45)
+            strong_px = sum(1 for a in alphas if a > 125)
+            max_a = max(alphas) if alphas else 0
+            if sub in ("upper", "lower", "digits") and ink_px >= 16:
+                letter_heights.append(h)
+            stats_cache.append((key, disp, sub, w, h, ink_px, max(max_a, 255 if strong_px >= 10 else max_a)))
+
+        med_h = sorted(letter_heights)[len(letter_heights) // 2] if len(letter_heights) >= 8 else 48
+        small_punct = {"symbols/dot", "symbols/comma", "symbols/minus", "symbols/squote", "symbols/quote", "symbols/colon"}
+
+        for key, disp, sub, w, h, ink_px, peak_a in stats_cache:
+            if ink_px < 12 or peak_a < 95:
+                warnings[key] = "Faint or washed-out ink stroke — redraw darker"
+                continue
+            if sub in ("upper", "lower", "digits"):
+                if h < max(10, int(med_h * 0.30)) or w < 3:
+                    warnings[key] = "Tiny speck — redraw at normal letter size"
+                    continue
+                if (w / float(max(1, h))) > 2.45 and w > int(med_h * 1.4):
+                    warnings[key] = "Unusually wide (possible multi-letter bleed) — redraw single character"
+                    continue
+                if h > max(260, int(med_h * 3.5)) and med_h >= 24:
+                    warnings[key] = "Outlier height (possible border bleed) — redraw cleanly"
+                    continue
+            elif key not in small_punct and (w / float(max(1, h))) > 3.8 and key != "symbols/equal":
+                warnings[key] = "Unusually wide symbol crop — verify or redraw"
+
+        return warnings
+
     def save_word_variation(self, word: str, qimg_or_path, baseline_ratio: float = 0.78) -> Path:
         import re
         from PySide6.QtGui import QImage
@@ -1239,7 +1373,7 @@ class AppBackend:
         words_dir = self.workspace / "data" / "user_glyphs" / "words"
         words_dir.mkdir(parents=True, exist_ok=True)
 
-        img = QImage(str(qimg_or_path)) if isinstance(qimg_or_path, (str, Path)) else qimg_or_path
+        img = self._load_qimage_exif(qimg_or_path)
         tight = self.extract_ink_qimage(img)
 
         safe_stem = re.sub(r"[^A-Za-z0-9_-]", "_", word) or "word"
@@ -1320,6 +1454,174 @@ class AppBackend:
                 pass
 
     # ==================================================================
+    #  Template Classification, Visual Margin Overrides & Geometry Probe
+    # ==================================================================
+
+    @staticmethod
+    def classify_template_role(path: Path) -> str:
+        """Pure-stdlib prefix-first template role classifier ('cover', 'left', 'right', 'generic')."""
+        stem = Path(path).stem.lower()
+        if stem.startswith(("cover", "p1_", "page1", "first_page")):
+            return "cover"
+        if stem.startswith("left"):
+            return "left"
+        if stem.startswith("right"):
+            return "right"
+        if any(k in stem for k in ("cover", "first_page")):
+            return "cover"
+        has_l = "left" in stem
+        has_r = "right" in stem
+        if has_l and not has_r:
+            return "left"
+        if has_r and not has_l:
+            return "right"
+        return "generic"
+
+    def get_template_margin_overrides(self) -> Dict[str, dict]:
+        cfg_p = self.workspace / "data" / "blank_templates" / "template_margins.json"
+        if not cfg_p.exists():
+            return {}
+        try:
+            data = json.loads(cfg_p.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
+
+    def save_template_margins(
+        self,
+        template_name: str,
+        left_pct: float,
+        right_pct: float,
+        skip_top_lines: int = 0,
+    ) -> Path:
+        t_dir = self.workspace / "data" / "blank_templates"
+        t_dir.mkdir(parents=True, exist_ok=True)
+        data = self.get_template_margin_overrides()
+        l_clamped = round(max(1.0, min(48.0, float(left_pct))), 2)
+        r_clamped = round(max(l_clamped + 20.0, min(99.0, float(right_pct))), 2)
+        data[str(template_name)] = {
+            "left_pct": l_clamped,
+            "right_pct": r_clamped,
+            "skip_top_lines": max(0, min(15, int(skip_top_lines))),
+        }
+        cfg_p = t_dir / "template_margins.json"
+        cfg_p.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        return cfg_p
+
+    def reset_template_margins(self, template_name: str) -> None:
+        t_dir = self.workspace / "data" / "blank_templates"
+        cfg_p = t_dir / "template_margins.json"
+        if not cfg_p.exists():
+            return
+        data = self.get_template_margin_overrides()
+        if str(template_name) in data:
+            data.pop(str(template_name), None)
+            cfg_p.write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+    def inspect_template_geometry(self, template_path: Path) -> dict:
+        """
+        Analyzes a blank template's ruled lines, auto-detected spiral/red-line margins, and saved
+        overrides. Runs directly in-process when cv2/scipy are available or via workspace .venv
+        inside the standalone 26MB GUI executable, with a pure-Qt fallback.
+        """
+        p = Path(template_path).resolve()
+        role = self.classify_template_role(p)
+        req_side = "right" if role == "right" else "left"
+
+        try:
+            if str(self.workspace) not in sys.path:
+                sys.path.insert(0, str(self.workspace))
+            from engine.template_analyzer import analyze_template_profile
+            prof = analyze_template_profile(p, page_side=req_side, apply_overrides=True)
+            return {
+                "width": prof.image_width,
+                "height": prof.image_height,
+                "side": prof.side,
+                "line_spacing": prof.line_spacing,
+                "ruled_lines": list(prof.ruled_lines),
+                "line_curves": [
+                    [[int(x) for x in xs], [int(y) for y in ys]]
+                    for xs, ys in prof.line_curves
+                ],
+                "left_margin": prof.left_margin,
+                "right_margin": prof.right_margin,
+                "auto_left_margin": prof.auto_left_margin,
+                "auto_right_margin": prof.auto_right_margin,
+                "red_left_x": prof.red_left_x,
+                "red_right_x": prof.red_right_x,
+                "skip_top_lines": prof.skip_top_lines,
+                "header_rule_y": prof.header_rule_y,
+                "has_override": prof.has_margin_override,
+            }
+        except Exception:
+            pass
+
+        vpy = self.find_venv_python()
+        if vpy and vpy.exists():
+            probe_code = (
+                "import json, sys; from pathlib import Path\n"
+                f"sys.path.insert(0, {str(self.workspace)!r})\n"
+                "from engine.template_analyzer import analyze_template_profile\n"
+                f"prof = analyze_template_profile(Path({str(p)!r}), page_side={req_side!r}, apply_overrides=True)\n"
+                "print(json.dumps({\n"
+                "  'width': prof.image_width, 'height': prof.image_height, 'side': prof.side,\n"
+                "  'line_spacing': prof.line_spacing, 'ruled_lines': list(prof.ruled_lines),\n"
+                "  'line_curves': [[[int(x) for x in xs], [int(y) for y in ys]] for xs, ys in prof.line_curves],\n"
+                "  'left_margin': prof.left_margin, 'right_margin': prof.right_margin,\n"
+                "  'auto_left_margin': prof.auto_left_margin, 'auto_right_margin': prof.auto_right_margin,\n"
+                "  'red_left_x': prof.red_left_x, 'red_right_x': prof.red_right_x,\n"
+                "  'skip_top_lines': prof.skip_top_lines, 'header_rule_y': prof.header_rule_y,\n"
+                "  'has_override': prof.has_margin_override,\n"
+                "}))\n"
+            )
+            try:
+                res = subprocess.run(
+                    [str(vpy), "-c", probe_code],
+                    cwd=str(self.workspace),
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=15,
+                    creationflags=_no_window_flags(),
+                )
+                if res.returncode == 0 and res.stdout.strip():
+                    last_ln = res.stdout.strip().splitlines()[-1]
+                    return json.loads(last_ln)
+            except Exception:
+                pass
+
+        # Pure-Qt fallback when Option A .venv hasn't been installed yet
+        qim = self._load_qimage_exif(p)
+        w = max(100, qim.width())
+        h = max(100, qim.height())
+        auto_l = int(w * (0.17 if req_side == "right" else 0.08))
+        auto_r = int(w * (0.92 if req_side == "right" else 0.84))
+        ov = self.get_template_margin_overrides().get(p.name, {})
+        left_m = int(round(w * float(ov.get("left_pct", auto_l * 100.0 / w)) / 100.0))
+        right_m = int(round(w * float(ov.get("right_pct", auto_r * 100.0 / w)) / 100.0))
+        skip_top = int(ov.get("skip_top_lines", 0))
+        spacing = max(24, h // 30)
+        ys = list(range(int(h * 0.14), int(h * 0.92), spacing))
+        return {
+            "width": w,
+            "height": h,
+            "side": req_side,
+            "line_spacing": spacing,
+            "ruled_lines": ys,
+            "line_curves": [[[left_m, right_m], [y, y]] for y in ys],
+            "left_margin": left_m,
+            "right_margin": right_m,
+            "auto_left_margin": auto_l,
+            "auto_right_margin": auto_r,
+            "red_left_x": None,
+            "red_right_x": None,
+            "skip_top_lines": skip_top,
+            "header_rule_y": int(h * 0.095),
+            "has_override": bool(ov),
+        }
+
+    # ==================================================================
     #  Digital Ruled Blank Templates Fallback
     # ==================================================================
 
@@ -1381,7 +1683,11 @@ class AppBackend:
     # ==================================================================
 
     def ensure_repo_source(self, log: Callable[[str], None], include_option_b: Optional[bool] = None) -> bool:
-        core_ok = (self.workspace / "3_render_on_template.py").exists() and (self.workspace / "setup_glyphs.py").exists()
+        core_ok = (
+            (self.workspace / "3_render_on_template.py").exists()
+            and (self.workspace / "setup_glyphs.py").exists()
+            and (self.workspace / "engine" / "__init__.py").exists()
+        )
         if include_option_b is None:
             want_opt_b = (
                 "B" in self.config.get("active_options", [])
@@ -1666,84 +1972,74 @@ class AppBackend:
             return 1
         return self._run_command_streaming([str(venv_py), "-u", "-c", code], self.workspace, log)
 
+    def set_progress_callback(self, cb: Optional[Callable[[int, str], None]]) -> None:
+        self._progress_cb = cb
+
+    def shutdown_preview_daemon(self) -> None:
+        self._preview_client.shutdown()
+
+    def render_preview_strip(
+        self,
+        preview_line: str,
+        preview_out: Path,
+        pen_color: str = "original",
+        heading_pen_color: str = "",
+        cap_scale: float = 1.0,
+        word_spacing_scale: float = 1.0,
+        ink_opacity: float = 1.0,
+        slant_offset: float = 0.0,
+        scanner_mode: bool = False,
+        r_style: str = "mix",
+        engine_mode: str = "glyph",
+        ckpt_mode: str = "auto",
+    ) -> Optional[Path]:
+        """
+        Renders a live 2-line preview strip via a persistent, isolated `--preview_daemon` process.
+        Never touches self._active_proc or self._cancel_requested so active background tasks and
+        Cancel Task continue working uninterrupted.
+        """
+        venv_py = self.find_venv_python()
+        if not venv_py or not venv_py.exists():
+            return None
+        env = build_contained_env(self.workspace, os.environ)
+        payload = {
+            "preview_line": preview_line,
+            "preview_out": str(preview_out),
+            "templates_dir": str(self.workspace / "data" / "blank_templates"),
+            "pen_color": pen_color,
+            "heading_pen_color": heading_pen_color,
+            "cap_scale": float(cap_scale),
+            "word_spacing_scale": float(word_spacing_scale),
+            "ink_opacity": float(ink_opacity),
+            "slant_offset": float(slant_offset),
+            "scanner_mode": bool(scanner_mode),
+            "r_style": r_style,
+            "engine": engine_mode,
+            "ckpt_mode": ckpt_mode,
+        }
+        return self._preview_client.render(venv_py, self.workspace, env, payload)
+
     def _run_command_streaming(self, cmd: List[str], cwd: Path, log: Callable[[str], None]) -> int:
         env = build_contained_env(self.workspace, os.environ)
 
-        log(f"$ {' '.join(cmd)}")
-        try:
-            proc = subprocess.Popen(
-                cmd,
-                cwd=str(cwd),
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                stdin=subprocess.DEVNULL,
-                env=env,
-                creationflags=_no_window_flags(),
-            )
-        except Exception as exc:
-            log(f"[Error] Failed to launch process: {exc}")
-            return 1
-
-        with self._lock:
-            self._active_proc = proc
-
-        try:
-            assert proc.stdout is not None
-            raw_stream = io.TextIOWrapper(proc.stdout, encoding="utf-8", errors="replace", newline="")
-            buf = []
-            last_tqdm_emit = ""
-            while True:
-                ch = raw_stream.read(1)
-                if ch == "" and proc.poll() is not None:
-                    break
-                if not ch:
-                    continue
-                if ch == "\n":
-                    line = "".join(buf).rstrip()
-                    buf.clear()
-                    if line:
-                        log(line)
-                elif ch == "\r":
-                    line = "".join(buf).strip()
-                    buf.clear()
-                    if line and line != last_tqdm_emit:
-                        last_tqdm_emit = line
-                        log(line)
-                else:
-                    buf.append(ch)
-            if buf:
-                tail = "".join(buf).strip()
-                if tail:
-                    log(tail)
-            rc = proc.wait()
-        finally:
+        def _reg(proc: Optional[subprocess.Popen]):
             with self._lock:
-                self._active_proc = None
+                self._active_proc = proc
 
-        return rc
+        return run_command_streaming(
+            cmd=cmd,
+            cwd=cwd,
+            env=env,
+            log=log,
+            register_proc=_reg,
+            on_progress=self._progress_cb,
+        )
 
     def cancel_active_task(self) -> bool:
         self._cancel_requested = True
         with self._lock:
             proc = self._active_proc
-        if proc is None:
-            return False
-        try:
-            if sys.platform == "win32":
-                subprocess.run(
-                    ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
-                    capture_output=True,
-                    creationflags=_no_window_flags(),
-                )
-            else:
-                proc.terminate()
-            return True
-        except Exception:
-            try:
-                proc.kill()
-            except Exception:
-                pass
-            return True
+        return kill_process_tree(proc)
 
     @staticmethod
     def parse_semver(tag: str) -> Tuple[int, ...]:
@@ -2147,8 +2443,8 @@ class AppBackend:
             if sf.exists() and sf.is_file():
                 shutil.copy2(sf, dst_ws / fn)
 
-        # 2. Data, inputs, outputs, DiffusionPen weights & existing workspace .cache
-        for folder_name in ("data", "input_pdfs", "output_pages", "DiffusionPen"):
+        # 2. Core packages, data, inputs, outputs, DiffusionPen weights & existing workspace .cache
+        for folder_name in ("engine", "gui", "data", "input_pdfs", "output_pages", "DiffusionPen"):
             sf = src_ws / folder_name
             if sf.exists():
                 log(f"[Transfer] Copying {folder_name}/ -> {dst_ws / folder_name}...")

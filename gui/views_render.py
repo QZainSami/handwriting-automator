@@ -623,25 +623,22 @@ class RenderStudioView(SmoothScrollPage):
         def worker():
             out_s = ""
             try:
-                args = [
-                    "--preview_line", sample_txt,
-                    "--preview_out", str(out_png),
-                    "--pen_color", pen_color,
-                    "--r_style", r_style,
-                    "--engine", eng_mode,
-                    "--ckpt_mode", self._ckpt_mode,
-                    "--cap_scale", f"{cap_sc:.2f}",
-                    "--word_spacing_scale", f"{sp_sc:.2f}",
-                    "--ink_opacity", f"{ink_op:.2f}",
-                    "--slant_offset", f"{slant_off:.1f}",
-                ]
-                if heading_col:
-                    args.extend(["--heading_pen_color", heading_col])
-                if scan_mode:
-                    args.append("--scanner_mode")
-                rc = self.backend.run_script("3_render_on_template.py", args, lambda _l: None)
-                if rc == 0 and out_png.exists():
-                    out_s = str(out_png)
+                res_p = self.backend.render_preview_strip(
+                    preview_line=sample_txt,
+                    preview_out=out_png,
+                    pen_color=pen_color,
+                    heading_pen_color=heading_col,
+                    cap_scale=cap_sc,
+                    word_spacing_scale=sp_sc,
+                    ink_opacity=ink_op,
+                    slant_offset=slant_off,
+                    scanner_mode=scan_mode,
+                    r_style=r_style,
+                    engine_mode=eng_mode,
+                    ckpt_mode=self._ckpt_mode,
+                )
+                if res_p is not None and res_p.exists():
+                    out_s = str(res_p)
             finally:
                 self._sig_strip_ready.emit(out_s)
 

@@ -48,11 +48,13 @@ class HandwritingAutomatorWindow(QMainWindow):
     _sig_log = Signal(str)
     _sig_task_done = Signal(str, int, object)
     _sig_refresh_hw = Signal()
+    _sig_progress = Signal(int, str)
 
     def __init__(self):
         super().__init__()
         self.backend = AppBackend()
         self._task_running = False
+        self._active_task_title = ""
         self._log_visible = False
         self._sidebar_visible = True
         self._view_keys: list[str] = ["setup", "collect", "templates", "render", "settings"]
@@ -73,6 +75,8 @@ class HandwritingAutomatorWindow(QMainWindow):
         self._sig_log.connect(self._write_log_line)
         self._sig_task_done.connect(self._on_task_finished)
         self._sig_refresh_hw.connect(self.refresh_all_views)
+        self._sig_progress.connect(self._on_task_progress)
+        self.backend.set_progress_callback(lambda pct, info: self._sig_progress.emit(pct, info))
 
         self._configure_window()
         self._build_layout()
@@ -523,6 +527,7 @@ class HandwritingAutomatorWindow(QMainWindow):
             return
 
         self._task_running = True
+        self._active_task_title = title
         self.task_badge.update_badge("RUNNING", "purple")
         self.task_lbl.setText(title)
         self.cancel_btn.setEnabled(True)
@@ -541,8 +546,18 @@ class HandwritingAutomatorWindow(QMainWindow):
 
         threading.Thread(target=worker, daemon=True).start()
 
+    def _on_task_progress(self, percent: int, detail: str):
+        if not self._task_running:
+            return
+        self.progress.set_progress(percent)
+        if detail:
+            self.task_lbl.setText(f"{self._active_task_title} — {detail}")
+        else:
+            self.task_lbl.setText(f"{self._active_task_title} — {percent}%")
+
     def _on_task_finished(self, title: str, rc: int, on_done):
         self._task_running = False
+        self._active_task_title = ""
         self.progress.stop()
         self.cancel_btn.setEnabled(False)
         if rc == 0:
@@ -577,6 +592,7 @@ class HandwritingAutomatorWindow(QMainWindow):
                 event.ignore()
                 return
             self.backend.cancel_active_task()
+        self.backend.shutdown_preview_daemon()
         event.accept()
 
 

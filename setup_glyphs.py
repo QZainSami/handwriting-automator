@@ -289,13 +289,13 @@ def _load_bgr_image(path: Path, max_dim: int = 0) -> Optional[np.ndarray]:
         return img_bgr
 
 
-def _cell_to_rgba(crop_bgr: np.ndarray, ink_mode: str = "original") -> Image.Image:
+def _cell_to_rgba(crop_bgr: np.ndarray, ink_mode: str = "original", return_bbox: bool = False):
     """Normalizes local illumination/shadows, strips paper & faint guides, returning tight RGBA ink glyph."""
     gray = cv2.cvtColor(crop_bgr, cv2.COLOR_BGR2GRAY)
     rgb = cv2.cvtColor(crop_bgr, cv2.COLOR_BGR2RGB)
     h, w = gray.shape
     if h < 4 or w < 4:
-        return None
+        return (None, None) if return_bbox else None
 
     # Local illumination normalization prevents desk-lamp/hand shadows from leaving grey box halos
     sig = max(10.0, min(h, w) * 0.28)
@@ -317,19 +317,19 @@ def _cell_to_rgba(crop_bgr: np.ndarray, ink_mode: str = "original") -> Image.Ima
     keep = areas >= speck_floor
     keep[0] = False
     if not np.any(keep):
-        return None
+        return (None, None) if return_bbox else None
     alpha[~keep[labels]] = 0
 
     nz = alpha[alpha > 24]
     if nz.size < 14:
-        return None
+        return (None, None) if return_bbox else None
     p92 = float(np.percentile(nz, 92))
     if 20.0 < p92 < 210.0:
         alpha = np.clip(alpha.astype(np.float32) * min(2.2, 225.0 / p92), 0, 255).astype(np.uint8)
 
     coords = cv2.findNonZero((alpha > 26).astype(np.uint8))
     if coords is None:
-        return None
+        return (None, None) if return_bbox else None
 
     bx, by, bw, bh = cv2.boundingRect(coords)
     x1, y1 = max(0, bx - 2), max(0, by - 2)
@@ -349,7 +349,10 @@ def _cell_to_rgba(crop_bgr: np.ndarray, ink_mode: str = "original") -> Image.Ima
         r = g = b = dark
 
     rgba = np.dstack([r.astype(np.uint8), g.astype(np.uint8), b.astype(np.uint8), alpha])
-    return Image.fromarray(rgba[y1:y2, x1:x2], mode="RGBA")
+    out_im = Image.fromarray(rgba[y1:y2, x1:x2], mode="RGBA")
+    if return_bbox:
+        return out_im, (int(x1), int(y1), int(x2), int(y2))
+    return out_im
 
 
 def extract_glyphs_from_photo(
@@ -389,18 +392,44 @@ def extract_glyphs_from_photo(
     for sub in ["upper", "lower", "digits", "symbols"]:
         (glyph_dir / sub).mkdir(parents=True, exist_ok=True)
 
+    import json
+
     cells = build_calibration_cells()
     extracted = []
     pad_in = 14
+    metrics_p = glyph_dir / "glyph_metrics.json"
+    glyph_metrics: dict = {}
+    if metrics_p.exists():
+        try:
+            old_m = json.loads(metrics_p.read_text(encoding="utf-8"))
+            if isinstance(old_m, dict):
+                glyph_metrics = old_m
+        except Exception:
+            glyph_metrics = {}
 
     for idx, (disp, sub, stem, tag) in enumerate(cells):
         bx, by, bw, bh = get_cell_rect(idx)
         crop = warped[by + pad_in:by + bh - pad_in, bx + pad_in:bx + bw - pad_in]
-        glyph = _cell_to_rgba(crop, ink_mode=ink_mode)
+        glyph, bbox = _cell_to_rgba(crop, ink_mode=ink_mode, return_bbox=True)
         if glyph is not None:
             out_path = glyph_dir / sub / f"{stem}.png"
             glyph.save(str(out_path))
             extracted.append((tag, glyph))
+            if bbox is not None:
+                x1, y1, x2, y2 = bbox
+                ink_h = max(1, y2 - y1)
+                ink_w = max(1, x2 - x1)
+                cell_base_y = float(int(bh * 0.68) - pad_in)
+                base_ratio = (cell_base_y - float(y1)) / float(ink_h)
+                if 0.22 <= base_ratio <= 1.45:
+                    glyph_metrics[f"{sub}/{stem}"] = {
+                        "baseline_ratio": round(float(base_ratio), 4),
+                        "ink_h": int(ink_h),
+                        "ink_w": int(ink_w),
+                    }
+
+    if glyph_metrics:
+        metrics_p.write_text(json.dumps(glyph_metrics, indent=2), encoding="utf-8")
 
     sym_dir = glyph_dir / "symbols"
     if (sym_dir / "dot.png").exists():
@@ -743,12 +772,20 @@ def harvest_samples_from_work(
 
     # Check optional AI Vision config for optional whole-word line transcription
     api_cfg = {}
-    cfg_path = glyph_dir.parent.parent / ".cache" / "gui_config.json"
+    cache_dir_cfg = glyph_dir.parent.parent / ".cache"
+    cfg_path = cache_dir_cfg / "gui_config.json"
     if cfg_path.exists():
         try:
             cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
             prov = str(cfg.get("api_provider", "disabled")).strip().lower()
-            if prov in ("gemini", "openai", "ollama") and (cfg.get("api_key", "").strip() or prov == "ollama"):
+            raw_k = str(cfg.get("api_key", "")).strip()
+            try:
+                from gui.secret_store import load_api_key
+                eff_k = load_api_key(cache_dir_cfg, fallback_plain=raw_k)
+            except Exception:
+                eff_k = raw_k
+            if prov in ("gemini", "openai", "ollama") and (eff_k or prov == "ollama"):
+                cfg["api_key"] = eff_k
                 api_cfg = cfg
         except Exception:
             api_cfg = {}

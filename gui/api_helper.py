@@ -59,8 +59,12 @@ def call_text_or_vision(
             mime = "image/png" if ext == ".png" else "image/jpeg"
             parts.append({"inlineData": {"mimeType": mime, "data": raw_b64}})
 
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key.strip()}"
-        resp = _http_post_json(url, {"contents": [{"parts": parts}]})
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        resp = _http_post_json(
+            url,
+            {"contents": [{"parts": parts}]},
+            headers={"x-goog-api-key": api_key.strip()},
+        )
         cands = resp.get("candidates", [])
         if not cands:
             raise RuntimeError(f"Empty response from Gemini: {resp}")

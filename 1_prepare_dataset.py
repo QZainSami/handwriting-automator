@@ -20,7 +20,7 @@ import argparse
 from pathlib import Path
 import numpy as np
 import cv2
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 from tqdm import tqdm
 
 # Configure strictly self-contained cache directories inside workspace (zero C-drive leakage)
@@ -61,9 +61,47 @@ if sys.platform == "win32":
 os.environ.setdefault("PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION", "python")
 
 import torch
-import fitz  # PyMuPDF for extracting pages from handwriting PDFs
+try:
+    import pymupdf as fitz  # Modern PyMuPDF (no deprecation FutureWarning)
+except ImportError:
+    import fitz
 from transformers import TrOCRProcessor, VisionEncoderDecoderModel
 from paddleocr import PaddleOCR
+
+
+def _load_bgr_exif(img_path: Path):
+    """Unicode-safe & EXIF-orientation-aware BGR loader replacing raw cv2.imread()."""
+    try:
+        with Image.open(img_path) as im:
+            rgb = np.array(ImageOps.exif_transpose(im).convert("RGB"), dtype=np.uint8)
+        return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+    except Exception:
+        try:
+            buf = np.fromfile(str(img_path), dtype=np.uint8)
+            return cv2.imdecode(buf, cv2.IMREAD_COLOR) if buf.size > 0 else None
+        except Exception:
+            return None
+
+
+def _detect_word_boxes(ocr, img_bgr: np.ndarray) -> list:
+    """Defensive PaddleOCR 2.x/3.x detection wrapper returning list of 4-point polygons."""
+    try:
+        results = ocr.ocr(img_bgr, det=True, rec=False)
+        if results and len(results) > 0 and results[0] is not None:
+            first = results[0]
+            if isinstance(first, dict) and "dt_polys" in first:
+                return list(first["dt_polys"])
+            return list(first)
+        return []
+    except TypeError:
+        if hasattr(ocr, "predict"):
+            preds = ocr.predict(img_bgr)
+            out = []
+            for p in preds or []:
+                if isinstance(p, dict) and "dt_polys" in p:
+                    out.extend(list(p["dt_polys"]))
+            return out
+        raise
 
 
 def extract_pdf_pages(input_dir: Path, dpi: int = 300) -> list:
@@ -370,7 +408,10 @@ def main():
     
     # 1. Initialize PaddleOCR detector
     print("\n[1/3] Initializing PaddleOCR text detector...")
-    ocr = PaddleOCR(use_angle_cls=False, lang="en")
+    try:
+        ocr = PaddleOCR(use_angle_cls=False, lang="en")
+    except TypeError:
+        ocr = PaddleOCR(lang="en")
     
     # 2. Initialize TrOCR model and processor
     print("\n[2/3] Loading microsoft/trocr-large-handwritten...")
@@ -395,21 +436,20 @@ def main():
     
     for img_path in image_paths:
         print(f"\nProcessing: {img_path.name}")
-        img_bgr = cv2.imread(str(img_path))
+        img_bgr = _load_bgr_exif(img_path)
         if img_bgr is None:
             print(f"  [Skipped] Could not read image: {img_path}")
             continue
             
         img_h, img_w = img_bgr.shape[:2]
         
-        # Run PaddleOCR detection (bounding boxes only)
+        # Run PaddleOCR detection (bounding boxes only, compatible with 2.x & 3.x)
         try:
-            results = ocr.ocr(img_bgr, det=True, rec=False)
+            boxes = _detect_word_boxes(ocr, img_bgr)
         except Exception as e:
             print(f"  [Error in PaddleOCR]: {e}")
             continue
             
-        boxes = results[0] if results and len(results) > 0 and results[0] is not None else []
         if not boxes:
             print(f"  No text boxes detected.")
             continue

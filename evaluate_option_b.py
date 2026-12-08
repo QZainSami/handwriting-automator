@@ -381,18 +381,23 @@ def _compute_heldout_unet_mse(synth, samples: list[tuple[str, Optional[Path]]]) 
             transforms.Normalize((0.5, 0.5, 0.5), (0.5, 0.5, 0.5)),
         ])
         mses = []
-        gen = torch.Generator(device=synth._device).manual_seed(1234) if "cuda" in str(synth._device) else torch.Generator().manual_seed(1234)
+        try:
+            gen = torch.Generator(device=synth._device).manual_seed(1234)
+            gen_dev = synth._device
+        except Exception:
+            gen = torch.Generator(device="cpu").manual_seed(1234)
+            gen_dev = "cpu"
         with torch.no_grad():
             for word, wp in real_pairs[:8]:
-                im = Image.open(wp).convert("RGB")
+                im = ImageOps.exif_transpose(Image.open(wp)).convert("RGB")
                 im = im.resize((max(8, int(im.width * 64 / max(1, im.height))), 64), Image.Resampling.LANCZOS)
                 im = ImageOps.pad(im, size=(256, 64), color="white") if im.width < 256 else im.resize((256, 64), Image.Resampling.LANCZOS)
                 ten = tf(im).unsqueeze(0).to(synth._device).to(torch.float32)
                 lat = synth._vae.encode(ten).latent_dist.mean * 0.18215
                 toks = synth._tokenizer([word], padding="max_length", truncation=True, return_tensors="pt", max_length=40).to(synth._device)
                 labels = torch.zeros((1,), dtype=torch.long, device=synth._device)
-                noise = torch.randn(lat.shape, generator=gen, device=synth._device)
-                t = torch.randint(0, 1000, (1,), generator=gen, device=synth._device).long()
+                noise = torch.randn(lat.shape, generator=gen, device=gen_dev).to(synth._device)
+                t = torch.randint(0, 1000, (1,), generator=gen, device=gen_dev).long().to(synth._device)
                 noisy = synth._ddim.add_noise(lat, noise, t)
                 pred = synth._unet(
                     noisy, t, toks, labels,

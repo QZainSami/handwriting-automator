@@ -51,6 +51,7 @@ class GlyphInspectorDialog(QDialog):
         self.backend = backend
         self.on_changed = on_changed
         self._cells = self.backend.list_base_glyph_cells()
+        self._warnings: dict[str, str] = {}
         self._selected_idx = 0
         self._tile_buttons: list[QPushButton] = []
         self.setWindowTitle("Cell-by-Cell Calibration Glyph Inspector (79 Core Cells)")
@@ -67,9 +68,16 @@ class GlyphInspectorDialog(QDialog):
         # Left 9-column scrollable grid of 79 core cells
         left = QVBoxLayout()
         left.setSpacing(8)
+        top_l = QHBoxLayout()
+        top_l.setSpacing(8)
         self.grid_summary = QLabel("Click any cell to inspect, redraw, upload, or remove it.")
         self.grid_summary.setObjectName("MutedText")
-        left.addWidget(self.grid_summary)
+        self.grid_summary.setWordWrap(True)
+        self.next_warn_btn = AnimatedButton("Next Flagged", "secondary", compact=True)
+        self.next_warn_btn.clicked.connect(self._jump_next_flagged)
+        top_l.addWidget(self.grid_summary, 1)
+        top_l.addWidget(self.next_warn_btn)
+        left.addLayout(top_l)
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -106,6 +114,15 @@ class GlyphInspectorDialog(QDialog):
         top_r.addWidget(self.sel_title, 1)
         top_r.addWidget(self.sel_badge)
         rl.addLayout(top_r)
+
+        self.warn_lbl = QLabel("")
+        self.warn_lbl.setWordWrap(True)
+        self.warn_lbl.setStyleSheet(
+            "background-color: rgba(245, 158, 11, 0.16); color: #F59E0B; "
+            "border: 1px solid rgba(245, 158, 11, 0.45); border-radius: 6px; padding: 5px 8px; font-size: 8.5pt;"
+        )
+        self.warn_lbl.setVisible(False)
+        rl.addWidget(self.warn_lbl)
 
         self.preview_lbl = QLabel("Missing")
         self.preview_lbl.setFixedHeight(110)
@@ -159,14 +176,29 @@ class GlyphInspectorDialog(QDialog):
 
     def _refresh_tiles(self):
         self._cells = self.backend.list_base_glyph_cells()
+        self._warnings = self.backend.inspect_glyph_quality()
         ready_cnt = 0
-        for idx, (disp, _sub, _stem, p, exists) in enumerate(self._cells):
+        flagged_cnt = len(self._warnings)
+        for idx, (disp, sub, stem, p, exists) in enumerate(self._cells):
             btn = self._tile_buttons[idx]
+            key = f"{sub}/{stem}"
+            warn_msg = self._warnings.get(key, "")
             is_sel = (idx == self._selected_idx)
-            bd = Palette.ACCENT if is_sel else (Palette.GREEN if exists else Palette.BORDER)
-            bg = "#FFFFFF" if exists else Palette.INPUT_BG
+            if is_sel:
+                bd = Palette.ACCENT
+            elif warn_msg and exists:
+                bd = "#F59E0B"
+            elif exists:
+                bd = Palette.GREEN
+            else:
+                bd = "#D97706" if warn_msg else Palette.BORDER
+            bg = "#FFFBEB" if (exists and warn_msg) else ("#FFFFFF" if exists else Palette.INPUT_BG)
             fg = "#0F172A" if exists else Palette.MUTED_TEXT
-            bw = 2 if is_sel else 1
+            bw = 2 if (is_sel or bool(warn_msg)) else 1
+            tip = f"'{disp}' ({sub}/{stem}.png)"
+            if warn_msg:
+                tip += f"\n⚠ {warn_msg}"
+            btn.setToolTip(tip)
             if exists:
                 ready_cnt += 1
                 pm = QPixmap(str(p))
@@ -184,13 +216,43 @@ class GlyphInspectorDialog(QDialog):
                 f"QPushButton {{ background-color: {bg}; color: {fg}; border: {bw}px solid {bd}; "
                 f"border-radius: 7px; font-weight: 700; font-size: 11pt; padding: 2px; }}"
             )
-        self.grid_summary.setText(f"{ready_cnt}/{len(self._cells)} core calibration cells ready. Click any tile to replace or clean.")
+        self.next_warn_btn.setVisible(flagged_cnt > 0)
+        if flagged_cnt > 0:
+            self.next_warn_btn.setText(f"Next Flagged ({flagged_cnt})")
+            self.grid_summary.setText(f"{ready_cnt}/{len(self._cells)} extracted · {flagged_cnt} cell(s) flagged for review.")
+        else:
+            self.grid_summary.setText(f"{ready_cnt}/{len(self._cells)} core calibration cells healthy.")
+
+    def _jump_next_flagged(self):
+        if not self._cells or not self._warnings:
+            return
+        n = len(self._cells)
+        for step in range(1, n + 1):
+            cand = (self._selected_idx + step) % n
+            _disp, sub, stem, _p, _ex = self._cells[cand]
+            if f"{sub}/{stem}" in self._warnings:
+                self._select_cell(cand)
+                return
 
     def _select_cell(self, idx: int):
         self._selected_idx = idx
+        self._refresh_tiles()
         disp, sub, stem, p, exists = self._cells[idx]
+        warn_msg = self._warnings.get(f"{sub}/{stem}", "")
         self.sel_title.setText(f"Glyph '{disp}'  ({sub}/{stem}.png)")
-        self.sel_badge.update_badge("EXTRACTED" if exists else "MISSING", "green" if exists else "orange")
+        if not exists:
+            self.sel_badge.update_badge("MISSING", "orange")
+        elif warn_msg:
+            self.sel_badge.update_badge("REVIEW", "orange")
+        else:
+            self.sel_badge.update_badge("HEALTHY", "green")
+
+        if warn_msg:
+            self.warn_lbl.setText(f"⚠ {warn_msg}")
+            self.warn_lbl.setVisible(True)
+        else:
+            self.warn_lbl.setVisible(False)
+
         self.pad.clear()
         if exists:
             pm = QPixmap(str(p))
@@ -202,7 +264,6 @@ class GlyphInspectorDialog(QDialog):
         else:
             self.preview_lbl.setPixmap(QPixmap())
             self.preview_lbl.setText(f"No '{disp}' extracted yet")
-        self._refresh_tiles()
 
     def _save_pad_glyph(self):
         if not self.pad.has_ink():
@@ -210,7 +271,7 @@ class GlyphInspectorDialog(QDialog):
             return
         _disp, sub, stem, _p, _exists = self._cells[self._selected_idx]
         try:
-            self.backend.save_base_glyph(sub, stem, self.pad.to_qimage(scale=2))
+            self.backend.save_base_glyph(sub, stem, self.pad.to_qimage(scale=2), pad_baseline_fraction=0.72)
         except Exception as exc:
             QMessageBox.warning(self, "Save Failed", str(exc))
             return
