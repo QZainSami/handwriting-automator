@@ -300,6 +300,89 @@ class TestModularEngineAndTemplateFixes(unittest.TestCase):
         self.assertIsNotNone(r3.AuthenticHandwritingEngine._tokenize_math_segments("H_2SO_4"))
         self.assertIsNone(r3.AuthenticHandwritingEngine._tokenize_math_segments("x86_64"))
 
+    def test_freeform_no_printer_paper_extraction(self):
+        import setup_glyphs as sg
+
+        # Synthetic lined notebook photo (with left spiral + red vertical rule + horizontal lines, NO 4 corner squares)
+        w, h = 1800, 1400
+        page = _make_synthetic_ruled_page(w=w, h=h, side="right", red_left_x=230, with_printed_date=False)
+        row_ys = [280, 440, 600, 760, 920, 1080]
+        for r_idx, row_str in enumerate(sg.FREEFORM_ALPHABET_ROWS):
+            tokens = row_str.split()
+            x_cur = 300
+            step = (w - 420) // max(1, len(tokens))
+            y_base = row_ys[r_idx]
+            for tok in tokens:
+                cv2.putText(
+                    page,
+                    tok,
+                    (x_cur, y_base),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    1.55,
+                    (180, 58, 24),  # royal blue pen ink (BGR)
+                    4,
+                    cv2.LINE_AA,
+                )
+                x_cur += step
+
+        photo_p = self.tmp / "freeform_notebook_alphabet.jpg"
+        cv2.imwrite(str(photo_p), page)
+        gdir = self.tmp / "freeform_glyphs"
+        cnt = sg.extract_glyphs_from_photo(photo_p, glyph_dir=gdir, allow_freeform=True, preview_out=None)
+        self.assertGreaterEqual(cnt, 60)
+        for rel in ("upper/A.png", "upper/Z.png", "lower/a.png", "lower/g.png", "lower/z.png", "digits/0.png", "digits/9.png", "symbols/plus.png"):
+            self.assertTrue((gdir / rel).exists(), f"Missing extracted glyph: {rel}")
+        self.assertTrue((gdir / "glyph_metrics.json").exists())
+
+    def test_elastic_warp_slant_shear_pressure_and_rhythm_metrics(self):
+        from engine.page_effects import (
+            apply_elastic_micro_warp,
+            apply_pen_pressure_modulation,
+            apply_slant_shear,
+        )
+        import setup_glyphs as sg
+
+        gdir = self.tmp / "glyphs_real"
+        _populate_minimal_glyphs(gdir)
+
+        # Verify stroke realism helpers produce crisp, non-empty RGBA outputs
+        sample = Image.open(gdir / "lower" / "e.png").convert("RGBA")
+        w_im = apply_elastic_micro_warp(sample, strength=1.1)
+        s_im = apply_slant_shear(sample, slant_deg=6.5)
+        p_im = apply_pen_pressure_modulation(sample)
+        for out_im in (w_im, s_im, p_im):
+            self.assertGreater(out_im.width, 4)
+            self.assertGreater(out_im.height, 4)
+            self.assertGreater(int(np.count_nonzero(np.array(out_im)[:, :, 3] > 30)), 20)
+
+        # Verify work harvester writes extended offline rhythm metrics to style_profile.json
+        raw_dir = self.tmp / "raw_work"
+        raw_dir.mkdir()
+        work_pg = np.full((900, 1400, 3), (242, 245, 248), dtype=np.uint8)
+        for li, txt in enumerate([
+            "The quick brown fox jumps over the lazy dog",
+            "Natural handwriting has subtle slant and spacing",
+            "Context kerning improves flow between letters",
+        ]):
+            cv2.putText(work_pg, txt, (120, 220 + li * 160), cv2.FONT_HERSHEY_SIMPLEX, 1.3, (175, 55, 25), 3, cv2.LINE_AA)
+        cv2.imwrite(str(raw_dir / "work_sample.png"), work_pg)
+
+        prof = sg.harvest_samples_from_work(raw_dir, glyph_dir=gdir)
+        for k in ("slant_deg", "word_spacing_mult", "letter_tightness_mult", "baseline_drift_px", "x_height_ratio"):
+            self.assertIn(k, prof)
+
+        r3 = _load_render_module()
+        eng = r3.AuthenticHandwritingEngine(glyph_base_dir=gdir, pen_color="blue")
+        self.assertGreater(eng.calibrated_letter_tightness, 0.7)
+        self.assertGreater(eng.calibrated_baseline_drift, 0.4)
+
+        # Verify two renders of the same word with jitter=True are NOT pixel-identical clones
+        im1, _ = eng.render_word("letter", target_cap_height=72, jitter=True, fatigue_slant=2.5)
+        im2, _ = eng.render_word("letter", target_cap_height=72, jitter=True, fatigue_slant=2.5)
+        same_shape = (im1.size == im2.size)
+        is_identical = same_shape and np.array_equal(np.array(im1), np.array(im2))
+        self.assertFalse(is_identical, "Elastic warp + pressure modulation should prevent identical word clones")
+
 
 class TestSecurityProgressDaemonAndOptionB(unittest.TestCase):
     def setUp(self):

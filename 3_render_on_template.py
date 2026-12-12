@@ -95,8 +95,11 @@ from engine.template_analyzer import (  # noqa: E402
 from engine.page_effects import (  # noqa: E402
     apply_ballpoint_micro_physics,
     apply_bold_double_stroke,
+    apply_elastic_micro_warp,
+    apply_pen_pressure_modulation,
     apply_photorealistic_optics,
     apply_scanner_clean_mode,
+    apply_slant_shear,
     blend_ink_onto_page,
     clean_printed_date_label,
     draw_handwritten_strikethrough,
@@ -149,14 +152,21 @@ class AuthenticHandwritingEngine:
         self.x_height_ratio = 0.66
         self.calibrated_slant = 0.0
         self.calibrated_spacing_mult = 1.0
+        self.calibrated_letter_tightness = 1.0
+        self.calibrated_baseline_drift = 1.25
+        self.calibrated_x_height_ratio: Optional[float] = None
         self.style_profile_pages = 0
 
         prof_p = self.glyph_base_dir / "style_profile.json"
         if prof_p.exists():
             try:
                 sp = json.loads(prof_p.read_text(encoding="utf-8"))
-                self.calibrated_slant = float(np.clip(float(sp.get("slant_deg", 0.0)), -4.5, 4.5))
+                self.calibrated_slant = float(np.clip(float(sp.get("slant_deg", 0.0)), -5.5, 5.5))
                 self.calibrated_spacing_mult = float(np.clip(float(sp.get("word_spacing_mult", 1.0)), 0.82, 1.25))
+                self.calibrated_letter_tightness = float(np.clip(float(sp.get("letter_tightness_mult", 1.0)), 0.78, 1.24))
+                self.calibrated_baseline_drift = float(np.clip(float(sp.get("baseline_drift_px", 1.25)), 0.5, 2.8))
+                if "x_height_ratio" in sp:
+                    self.calibrated_x_height_ratio = float(np.clip(float(sp["x_height_ratio"]), 0.56, 0.76))
                 self.style_profile_pages = int(sp.get("pages_analyzed", 0))
             except Exception:
                 pass
@@ -322,6 +332,10 @@ class AuthenticHandwritingEngine:
         ]
         if x_hs:
             self.x_height_ratio = float(np.clip(np.median(x_hs) / max(24.0, self.ref_cap_h), 0.56, 0.78))
+            if self.calibrated_x_height_ratio is not None:
+                self.x_height_ratio = float(np.clip(0.65 * self.x_height_ratio + 0.35 * self.calibrated_x_height_ratio, 0.56, 0.78))
+        elif self.calibrated_x_height_ratio is not None:
+            self.x_height_ratio = self.calibrated_x_height_ratio
 
         total_u = sum(len(v) for v in self.upper_glyphs.values())
         total_l = sum(len(v) for v in self.lower_glyphs.values())
@@ -802,13 +816,21 @@ class AuthenticHandwritingEngine:
             )
             scaled_g = g_img.resize((gw, gh), Image.LANCZOS)
 
-            total_rot = fatigue_slant
-            if jitter:
-                total_rot += random.uniform(-0.35, 0.35)
+            # Smooth 2D elastic micro-warp + organic pen-pressure variation (no identical pixel clones)
+            if jitter and ch.isalnum():
+                warp_strength = 1.25 if is_repeated else 0.85
+                scaled_g = apply_elastic_micro_warp(scaled_g, strength=warp_strength)
+                scaled_g = apply_pen_pressure_modulation(scaled_g)
 
-            if abs(total_rot) > 0.08:
-                scaled_g = scaled_g.rotate(total_rot, resample=Image.BICUBIC, expand=True)
-                gw, gh = scaled_g.size
+            # True affine slant shear (keeps feet on baseline) + subtle wrist wobble
+            shear_angle = float(fatigue_slant) + (random.uniform(-0.95, 0.95) if jitter else 0.0)
+            if abs(shear_angle) > 0.18:
+                scaled_g = apply_slant_shear(scaled_g, shear_angle)
+            if jitter:
+                micro_rot = random.uniform(-0.40, 0.40)
+                if abs(micro_rot) > 0.12:
+                    scaled_g = scaled_g.rotate(micro_rot, resample=Image.BICUBIC, expand=True)
+            gw, gh = scaled_g.size
 
             descender_px = int(gh * desc_ratio)
             high_px = int(target_cap_height * high_ratio)
@@ -833,34 +855,51 @@ class AuthenticHandwritingEngine:
 
         base_ref_y = max_above + 4
 
-        word_arc = random.uniform(-1.5, 1.5) * scale_factor if (jitter and len(char_items) >= 4) else 0.0
-        word_drift = random.uniform(-0.8, 0.8) * scale_factor if (jitter and len(char_items) >= 3) else 0.0
+        # Organic word-level baseline wave & drift scaled by user's real measured baseline rhythm
+        drift_amp = self.calibrated_baseline_drift * scale_factor
+        word_arc = random.uniform(-1.1, 1.1) * drift_amp if (jitter and len(char_items) >= 4) else 0.0
+        word_drift = random.uniform(-0.65, 0.65) * drift_amp if (jitter and len(char_items) >= 3) else 0.0
+        wave_phase = random.uniform(0.0, math.pi)
         est_span = max(1.0, sum(it["w"] for it in char_items) - 3.0 * scale_factor * len(char_items))
+
+        tight_mult = self.calibrated_letter_tightness
+        overhang_left = {"T", "V", "W", "Y", "F", "P", "r", "f"}
+        tall_letters = {"b", "d", "h", "k", "l"}
 
         curr_x = 0
         placements = []
         for i, item in enumerate(char_items):
-            kern = int(random.uniform(-1.5, 1.5))
+            ch_cur = item["ch"]
+            kern = int(round(random.uniform(-1.4, 1.4) * scale_factor)) if jitter else 0
             if i > 0:
                 prev_c = char_items[i - 1]["ch"]
-                if prev_c in [".", ",", ":", ";", "!"]:
-                    kern += int(8 * scale_factor)
-                elif prev_c in ["\"", "'", "•"]:
-                    kern += int(4 * scale_factor)
-                elif prev_c in ["f", "t", "r"]:
-                    kern -= int(2 * scale_factor)
-                elif (prev_c.lower(), item["ch"].lower()) in COMMON_LIGATURE_PAIRS:
-                    kern -= int(3.0 * scale_factor)
+                if prev_c in [".", ",", ":", ";", "!", "?"]:
+                    kern += int(round(7.5 * scale_factor))
+                elif ch_cur in [".", ",", ":", ";", "!", "?"]:
+                    kern += int(round(2.0 * scale_factor))
+                elif prev_c in ["\"", "'", "•", "("] or ch_cur in [")"]:
+                    kern += int(round(4.0 * scale_factor))
+                elif prev_c in overhang_left and ch_cur.islower() and ch_cur in "aeoucnsm":
+                    kern -= int(round(2.8 * scale_factor))
+                elif (prev_c.lower(), ch_cur.lower()) in COMMON_LIGATURE_PAIRS:
+                    # Tighter cursive ligature connection modulated by measured tightness
+                    kern -= int(round(3.6 * scale_factor / max(0.75, tight_mult)))
+                elif ch_cur in tall_letters or prev_c in ("m", "w"):
+                    kern += int(round(1.6 * scale_factor * tight_mult))
+                else:
+                    kern += int(round((tight_mult - 1.0) * 5.0 * scale_factor))
 
             char_x = max(0, curr_x + kern)
             t_word = min(1.0, char_x / est_span)
-            arc_dy = (4.0 * word_arc * t_word * (1.0 - t_word)) + (word_drift * t_word)
+            wave_dy = (math.sin(t_word * math.pi + wave_phase) - math.sin(wave_phase)) * (0.42 * drift_amp) if (jitter and len(char_items) >= 3) else 0.0
+            arc_dy = (4.0 * word_arc * t_word * (1.0 - t_word)) + (word_drift * t_word) + wave_dy
             bj = random.uniform(-0.65, 0.65) if jitter else 0.0
             slope_dy = line_slope * char_x
             char_y = int(base_ref_y - item["above"] + slope_dy + arc_dy + bj)
 
-            placements.append((item["img"], char_x, char_y, item["ch"]))
-            overlap = min(int(round(3.0 * (target_cap_height / 80.0))), max(0, int(round(item["w"] * 0.16))))
+            placements.append((item["img"], char_x, char_y, ch_cur))
+            base_overlap = 3.2 * scale_factor / max(0.78, tight_mult)
+            overlap = min(int(round(base_overlap)), max(0, int(round(item["w"] * 0.17))))
             curr_x = char_x + item["w"] - overlap
 
         all_min_y = min(cy for _, _, cy, _ in placements)

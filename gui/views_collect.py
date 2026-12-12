@@ -338,7 +338,7 @@ class CollectHandwritingView(SmoothScrollPage):
         hdr = QHBoxLayout()
         h_left = QVBoxLayout()
         h_left.setSpacing(2)
-        t = QLabel("Handwriting & Custom Variations")
+        t = QLabel("My Handwriting")
         t.setObjectName("PageTitle")
         self.tip_body = QLabel("")
         self.tip_body.setObjectName("MutedText")
@@ -347,7 +347,7 @@ class CollectHandwritingView(SmoothScrollPage):
         h_left.addWidget(self.tip_body)
         hdr.addLayout(h_left, 1)
 
-        nxt = AnimatedButton("Next: Blank Templates ->", "primary")
+        nxt = AnimatedButton("Next: Paper Templates ->", "primary")
         nxt.clicked.connect(lambda: self.app.show_view("templates"))
         hdr.addWidget(nxt)
         lay.addLayout(hdr)
@@ -360,8 +360,8 @@ class CollectHandwritingView(SmoothScrollPage):
         split.setSpacing(14)
 
         self.cal_card = CardFrame(
-            "Option A: 2-Page Calibration & Training Sheet",
-            "Page 1 extracts 79 core boxes (A-Z, a-z, 0-9, 17 symbols). Page 2 gives practice sentences & 2 paragraphs.",
+            "Step A · Write Your Letters (No Printer Needed!)",
+            "Write the 6 lines below on ANY plain or lined notebook page, snap a photo, and click Extract (printed 79-box PDF is optional).",
             badge_text="CHECKING",
         )
 
@@ -370,18 +370,70 @@ class CollectHandwritingView(SmoothScrollPage):
         self.glyph_summary_lbl.setWordWrap(True)
         self.cal_card.body_layout.addWidget(self.glyph_summary_lbl)
 
-        row_sheet = QHBoxLayout()
-        row_sheet.setSpacing(8)
-        b_create = AnimatedButton("1. Create Calibration PDF", "primary")
-        b_create.clicked.connect(self._create_calibration_sheet)
-        b_open_sheet = AnimatedButton("Open Sheet PDF", "secondary")
-        b_open_sheet.clicked.connect(lambda: self._open_or_warn(self.backend.workspace / "output_pages" / "Handwriting_Calibration_Sheet.pdf"))
-        row_sheet.addWidget(b_create)
-        row_sheet.addWidget(b_open_sheet)
-        row_sheet.addStretch(1)
-        self.cal_card.body_layout.addLayout(row_sheet)
+        # On-screen Freeform Paper Writing Guide (no printer needed!)
+        guide_box = QFrame()
+        guide_box.setObjectName("SubPanel")
+        gb_l = QVBoxLayout(guide_box)
+        gb_l.setContentsMargins(12, 10, 12, 10)
+        gb_l.setSpacing(6)
 
-        p_lbl = QLabel("2. Photo of Printed / Tablet 79-Box Page 1 Sheet ONLY (must show all 4 black corner squares — do NOT upload lined notebook pages here):")
+        gb_hdr = QLabel("1. Copy these 6 lines onto ANY plain or lined notebook paper:")
+        gb_hdr.setObjectName("AccentHeading")
+        gb_l.addWidget(gb_hdr)
+
+        self.freeform_guide_lbl = QLabel(
+            "A B C D E F G H I J K L M\n"
+            "N O P Q R S T U V W X Y Z\n"
+            "a b c d e f g h i j k l m\n"
+            "n o p q r s t u v w x y z\n"
+            "0 1 2 3 4 5 6 7 8 9\n"
+            "+ - = / ( ) % $ # . , ! ? : ; \" '"
+        )
+        self.freeform_guide_lbl.setObjectName("MonoPill")
+        self.freeform_guide_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        gb_l.addWidget(self.freeform_guide_lbl)
+
+        how_lbl = QLabel(
+            "How to write it: Use your normal pen on any plain/lined paper · Leave a small space between letters so they don't touch · "
+            "Keep each row on its own line · Line 6 (symbols) is optional · Take a flat, well-lit overhead photo."
+        )
+        how_lbl.setObjectName("MutedText")
+        how_lbl.setWordWrap(True)
+        gb_l.addWidget(how_lbl)
+
+        # Collapsible optional calibration words & sentences guide
+        self._words_guide_open = False
+        self.words_guide_btn = AnimatedButton("Optional: Words & Sentences for Extra Realism  v", "ghost", compact=True)
+        self.words_guide_btn.clicked.connect(self._toggle_words_guide)
+        gb_l.addWidget(self.words_guide_btn)
+
+        self.words_guide_box = QFrame()
+        self.words_guide_box.setStyleSheet("background: transparent;")
+        wg_l = QVBoxLayout(self.words_guide_box)
+        wg_l.setContentsMargins(0, 2, 0, 2)
+        wg_l.setSpacing(5)
+        wg_txt = QLabel(
+            "the and for that with this from have which there\n"
+            "because example system process function value data time\n"
+            "The quick brown fox jumps over the lazy dog.\n"
+            "Every student writes with a natural slant, spacing, and rhythm."
+        )
+        wg_txt.setObjectName("MonoPill")
+        wg_txt.setWordWrap(True)
+        wg_txt.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        wg_l.addWidget(wg_txt)
+        wg_tip = QLabel(
+            "Write these naturally on lined paper (no extra spacing needed), then click 'Extract Words from Photo...' below to capture whole words!"
+        )
+        wg_tip.setObjectName("MutedText")
+        wg_tip.setWordWrap(True)
+        wg_l.addWidget(wg_tip)
+        self.words_guide_box.setVisible(False)
+        gb_l.addWidget(self.words_guide_box)
+
+        self.cal_card.body_layout.addWidget(guide_box)
+
+        p_lbl = QLabel("2. Upload your handwritten paper photo (auto-detects normal paper OR printed 79-box sheet):")
         p_lbl.setObjectName("MutedText")
         p_lbl.setWordWrap(True)
         self.cal_card.body_layout.addWidget(p_lbl)
@@ -389,8 +441,8 @@ class CollectHandwritingView(SmoothScrollPage):
         row_pick = QHBoxLayout()
         row_pick.setSpacing(8)
         self.sheet_entry = QLineEdit(self._find_default_sheet_photo())
-        self.sheet_entry.setPlaceholderText("Select or drop Page 1 calibration photo...")
-        b_browse = AnimatedButton("Browse...", "secondary")
+        self.sheet_entry.setPlaceholderText("Select or drop photo of your handwritten A-Z / a-z / 0-9 page...")
+        b_browse = AnimatedButton("Browse Photo...", "secondary")
         b_browse.clicked.connect(self._browse_sheet_photo)
         row_pick.addWidget(self.sheet_entry, 1)
         row_pick.addWidget(b_browse)
@@ -411,7 +463,7 @@ class CollectHandwritingView(SmoothScrollPage):
 
         row_act = QHBoxLayout()
         row_act.setSpacing(8)
-        b_ext = AnimatedButton("3. Extract 79 Glyphs", "success")
+        b_ext = AnimatedButton("3. Extract My Letters", "success")
         b_ext.clicked.connect(self._extract_glyphs)
         b_insp = AnimatedButton("Fix Cells (79)", "primary")
         b_insp.clicked.connect(self._open_glyph_inspector)
@@ -425,12 +477,15 @@ class CollectHandwritingView(SmoothScrollPage):
 
         row_p2 = QHBoxLayout()
         row_p2.setSpacing(8)
-        b_p2 = AnimatedButton("Extract Page 2 Words...", "secondary")
+        b_p2 = AnimatedButton("Extract Words from Photo...", "secondary")
         b_p2.clicked.connect(self._extract_page2_words)
-        b_spec = AnimatedButton("Copy Guide PDF", "ghost")
-        b_spec.clicked.connect(self._generate_specimen_pdf)
+        b_create = AnimatedButton("Printable 79-Box PDF (Optional)", "ghost")
+        b_create.clicked.connect(self._create_calibration_sheet)
+        b_open_sheet = AnimatedButton("Open PDF", "ghost", compact=True)
+        b_open_sheet.clicked.connect(lambda: self._open_or_warn(self.backend.workspace / "output_pages" / "Handwriting_Calibration_Sheet.pdf"))
         row_p2.addWidget(b_p2)
-        row_p2.addWidget(b_spec)
+        row_p2.addWidget(b_create)
+        row_p2.addWidget(b_open_sheet)
         row_p2.addStretch(1)
         self.cal_card.body_layout.addLayout(row_p2)
 
@@ -446,8 +501,8 @@ class CollectHandwritingView(SmoothScrollPage):
 
         # Custom Letter & Whole-Word Variations Studio
         self.var_card = CardFrame(
-            "Custom Letter & Whole-Word Variations Studio",
-            "Draw or upload multiple variations for any character (e.g. r, g, a, T) OR any whole word (e.g. the, and, algorithm).",
+            "Step B (Optional) · Extra Letter & Whole-Word Variations",
+            "Draw extra versions of common letters (e, a, r, g, t) or whole words (the, and, with) so your pages feel natural.",
             badge_text="0 CUSTOM",
         )
         var_split = QHBoxLayout()
@@ -531,8 +586,8 @@ class CollectHandwritingView(SmoothScrollPage):
 
         # Shared Writing PDFs & Work Photos Card (Option A Style/Variant Harvester + Conditional Option B Trainer)
         self.raw_card = CardFrame(
-            "Your Handwritten PDFs & Work Photos (data/raw_assignments/)",
-            "Upload unboxed lined notebook pages, old assignments, or Page 2 paragraphs here (NOT in Step 2 above). Option A harvests slant/spacing; Option B AI trains on them.",
+            "Step C (Optional) · Past Handwritten Assignments & Photos",
+            "Upload normal lined notebook pages or old assignment PDFs here so the app learns your natural slant, spacing, and writing style.",
             badge_text="0 FILES",
         )
 
@@ -880,10 +935,19 @@ class CollectHandwritingView(SmoothScrollPage):
                 self.glyph_preview.load_image(imported[0])
             self.app.refresh_all_views()
 
+    def _toggle_words_guide(self):
+        self._words_guide_open = not self._words_guide_open
+        self.words_guide_box.setVisible(self._words_guide_open)
+        self.words_guide_btn.setText(
+            "Hide Optional Words & Sentences Guide  ^"
+            if self._words_guide_open
+            else "Optional: Words & Sentences for Extra Realism  v"
+        )
+
     def _extract_glyphs(self):
         photo = self.sheet_entry.text().strip()
         if not photo or not Path(photo).exists():
-            QMessageBox.warning(self, "Missing Photo", "Please browse and select your filled calibration sheet photo first.")
+            QMessageBox.warning(self, "Missing Photo", "Please browse and select your handwritten paper photo first.")
             return
 
         def done(rc):
@@ -893,17 +957,21 @@ class CollectHandwritingView(SmoothScrollPage):
             else:
                 QMessageBox.warning(
                     self,
-                    "Calibration Alignment Failed",
-                    "Could not detect all 4 solid black corner alignment squares on that photo.\n\n"
-                    "Make sure Step 2 only uses a photo/image of the 79-Box Page 1 Sheet created by "
-                    "'1. Create Calibration PDF' (keep all 4 black corner squares visible).\n\n"
-                    "Freeform lined notebook photos (like handwriting_style.jpeg) or old assignments belong in "
-                    "'Your Handwritten PDFs & Work Photos (data/raw_assignments/)' below instead!",
+                    "Extraction Issue",
+                    "Could not clearly segment your letters from that photo.\n\n"
+                    "Tips for best results:\n"
+                    "• Write the 6 rows clearly on plain or lined paper with a small space between letters.\n"
+                    "• Take a flat, sharp overhead photo in good lighting.\n"
+                    "• After extraction, click 'Fix Cells (79)' to inspect or redraw any individual character.",
                 )
 
         self.app.run_background_task(
             "Extract Personal Glyphs",
-            lambda log: self.backend.run_script("setup_glyphs.py", ["--extract", photo, "--ink", self._ink_mode], log),
+            lambda log: self.backend.run_script(
+                "setup_glyphs.py",
+                ["--extract", photo, "--ink", self._ink_mode, "--auto_freeform"],
+                log,
+            ),
             done,
         )
 
@@ -935,9 +1003,19 @@ class CollectHandwritingView(SmoothScrollPage):
             self.backend.refresh_disk_async(self.app.trigger_refresh_from_thread)
             self.app.refresh_all_views()
 
+        ref_words = (
+            "the and for that with this from have which there "
+            "because example system process function value data time "
+            "The quick brown fox jumps over the lazy dog. "
+            "Every student writes with a natural slant, spacing, and rhythm."
+        )
         self.app.run_background_task(
-            "Auto-Extract Words from Page 2",
-            lambda log: self.backend.run_script("setup_glyphs.py", ["--extract_page2", target, "--ink", self._ink_mode], log),
+            "Auto-Extract Words from Photo",
+            lambda log: self.backend.run_script(
+                "setup_glyphs.py",
+                ["--extract_page2", target, "--ink", self._ink_mode, "--page2_text", ref_words],
+                log,
+            ),
             done,
         )
 

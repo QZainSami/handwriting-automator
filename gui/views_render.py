@@ -229,9 +229,9 @@ class RenderStudioView(SmoothScrollPage):
         hdr = QHBoxLayout()
         h_left = QVBoxLayout()
         h_left.setSpacing(2)
-        t = QLabel("Render Studio")
+        t = QLabel("Create Handwritten PDF")
         t.setObjectName("PageTitle")
-        sub = QLabel("Drop or select your assignment, tune pen colors and spacing, preview live, and export handwritten PDFs.")
+        sub = QLabel("Pick your document, choose pen ink & size, preview a sample line, and generate your PDF.")
         sub.setObjectName("MutedText")
         sub.setWordWrap(True)
         h_left.addWidget(t)
@@ -253,8 +253,8 @@ class RenderStudioView(SmoothScrollPage):
         left_w.setSpacing(12)
 
         self.doc_card = CardFrame(
-            "Input Document (.docx, .pdf, .txt, .md)",
-            "Select a file from input_pdfs/ or drag & drop documents directly onto this card.",
+            "1. Choose Document (.docx, .pdf, .txt, .md)",
+            "Pick an assignment file or drag & drop it here.",
             badge_text="0 DOCS",
         )
 
@@ -293,7 +293,7 @@ class RenderStudioView(SmoothScrollPage):
         enable_file_drop(self.doc_card, (".docx", ".pdf", ".txt", ".md"), self._on_docs_dropped)
 
         # Options card
-        opt_card = CardFrame("Engine, Pen Ink & Style Tuning")
+        opt_card = CardFrame("2. Pen Ink & Writing Style", "Tune color, size, spacing, and optional page effects.")
 
         # Conditional Engine / Checkpoint Switcher
         self.engine_box = QFrame()
@@ -370,6 +370,60 @@ class RenderStudioView(SmoothScrollPage):
         form = QFormLayout()
         form.setSpacing(8)
         self.output_name_e = QLineEdit("final_handwritten.pdf")
+        self.date_e = QLineEdit(cfg.get("last_date", ""))
+        self.date_e.setPlaceholderText("Optional date for top header (e.g. 12/11/2026)")
+
+        form.addRow("Output PDF Name:", self.output_name_e)
+        form.addRow("Header Date:", self.date_e)
+        opt_card.body_layout.addLayout(form)
+
+        # Fine-Tuning 2x2 Sliders
+        tune_box = QFrame()
+        tune_box.setObjectName("SubPanel")
+        t_grid = QGridLayout(tune_box)
+        t_grid.setContentsMargins(10, 8, 10, 8)
+        t_grid.setHorizontalSpacing(14)
+        t_grid.setVerticalSpacing(6)
+
+        self.sl_size, lbl_sz = self._make_slider(75, 130, int(round(float(cfg.get("last_cap_scale", 1.0)) * 100)), lambda v: f"{v}%")
+        self.sl_space, lbl_sp = self._make_slider(70, 145, int(round(float(cfg.get("last_spacing_scale", 1.0)) * 100)), lambda v: f"{v}%")
+        self.sl_dark, lbl_dk = self._make_slider(70, 125, int(round(float(cfg.get("last_ink_opacity", 1.0)) * 100)), lambda v: f"{v}%")
+        self.sl_slant, lbl_sl = self._make_slider(-30, 30, int(round(float(cfg.get("last_slant_offset", 0.0)) * 10)), lambda v: f"{v / 10.0:+.1f}°")
+
+        for row_i, col_i, title_s, sl, val_l in [
+            (0, 0, "Letter Size", self.sl_size, lbl_sz),
+            (0, 1, "Word Spacing", self.sl_space, lbl_sp),
+            (1, 0, "Ink Darkness", self.sl_dark, lbl_dk),
+            (1, 1, "Tilt / Slant", self.sl_slant, lbl_sl),
+        ]:
+            cell = QVBoxLayout()
+            cell.setSpacing(2)
+            hl = QHBoxLayout()
+            nm = QLabel(title_s)
+            nm.setObjectName("MutedText")
+            nm.setStyleSheet("font-size: 8.8pt; background: transparent;")
+            hl.addWidget(nm)
+            hl.addStretch(1)
+            hl.addWidget(val_l)
+            cell.addLayout(hl)
+            cell.addWidget(sl)
+            t_grid.addLayout(cell, row_i, col_i)
+        opt_card.body_layout.addWidget(tune_box)
+
+        # Collapsible More Options drawer keeps the default view clean and beginner-friendly
+        self._more_opts_open = False
+        self.more_opts_btn = AnimatedButton("More Page & Realism Options  v", "ghost", compact=True)
+        self.more_opts_btn.clicked.connect(self._toggle_more_options)
+        opt_card.body_layout.addWidget(self.more_opts_btn)
+
+        self.more_opts_wrap = QFrame()
+        self.more_opts_wrap.setObjectName("SubPanel")
+        mo_l = QVBoxLayout(self.more_opts_wrap)
+        mo_l.setContentsMargins(12, 10, 12, 10)
+        mo_l.setSpacing(8)
+
+        adv_form = QFormLayout()
+        adv_form.setSpacing(8)
         self.r_style_cb = QComboBox()
         self.r_style_cb.addItem("mix (Auto-cycle variations)", "mix")
         self.r_style_cb.addItem("print (Clean strokes)", "print")
@@ -379,9 +433,6 @@ class RenderStudioView(SmoothScrollPage):
         if idx >= 0:
             self.r_style_cb.setCurrentIndex(idx)
         self.r_style_cb.currentIndexChanged.connect(lambda _i: self._schedule_live_strip())
-
-        self.date_e = QLineEdit(cfg.get("last_date", ""))
-        self.date_e.setPlaceholderText("Optional handwritten header date")
 
         cov_row = QHBoxLayout()
         cov_row.setSpacing(6)
@@ -404,51 +455,16 @@ class RenderStudioView(SmoothScrollPage):
         seq_row.addWidget(b_seq_cfg)
         seq_row.addStretch(1)
 
-        form.addRow("Output PDF Name:", self.output_name_e)
-        form.addRow("Variation Style:", self.r_style_cb)
-        form.addRow("Handwritten Date:", self.date_e)
-        form.addRow("Cover Page (P1):", cov_row)
-        form.addRow("Start Line P1:", self.start_line_e)
-        form.addRow("Page Order:", seq_row)
-        opt_card.body_layout.addLayout(form)
-
-        # Fine-Tuning 2x2 Sliders
-        tune_box = QFrame()
-        tune_box.setObjectName("SubPanel")
-        t_grid = QGridLayout(tune_box)
-        t_grid.setContentsMargins(10, 8, 10, 8)
-        t_grid.setHorizontalSpacing(14)
-        t_grid.setVerticalSpacing(6)
-
-        self.sl_size, lbl_sz = self._make_slider(75, 130, int(round(float(cfg.get("last_cap_scale", 1.0)) * 100)), lambda v: f"{v}%")
-        self.sl_space, lbl_sp = self._make_slider(70, 145, int(round(float(cfg.get("last_spacing_scale", 1.0)) * 100)), lambda v: f"{v}%")
-        self.sl_dark, lbl_dk = self._make_slider(70, 125, int(round(float(cfg.get("last_ink_opacity", 1.0)) * 100)), lambda v: f"{v}%")
-        self.sl_slant, lbl_sl = self._make_slider(-30, 30, int(round(float(cfg.get("last_slant_offset", 0.0)) * 10)), lambda v: f"{v / 10.0:+.1f}°")
-
-        for row_i, col_i, title_s, sl, val_l in [
-            (0, 0, "Size Scale", self.sl_size, lbl_sz),
-            (0, 1, "Word Spacing", self.sl_space, lbl_sp),
-            (1, 0, "Ink Darkness", self.sl_dark, lbl_dk),
-            (1, 1, "Tilt / Slant", self.sl_slant, lbl_sl),
-        ]:
-            cell = QVBoxLayout()
-            cell.setSpacing(2)
-            hl = QHBoxLayout()
-            nm = QLabel(title_s)
-            nm.setObjectName("MutedText")
-            nm.setStyleSheet("font-size: 8.3pt; background: transparent;")
-            hl.addWidget(nm)
-            hl.addStretch(1)
-            hl.addWidget(val_l)
-            cell.addLayout(hl)
-            cell.addWidget(sl)
-            t_grid.addLayout(cell, row_i, col_i)
-        opt_card.body_layout.addWidget(tune_box)
+        adv_form.addRow("Variation Style:", self.r_style_cb)
+        adv_form.addRow("Cover Page (P1):", cov_row)
+        adv_form.addRow("Start Line P1:", self.start_line_e)
+        adv_form.addRow("Page Order:", seq_row)
+        mo_l.addLayout(adv_form)
 
         sep = QFrame()
         sep.setObjectName("HairlineDivider")
         sep.setFixedHeight(1)
-        opt_card.body_layout.addWidget(sep)
+        mo_l.addWidget(sep)
 
         self.t_scanner = AnimatedToggle("Scanner Clean White-Paper Mode (Flat PDF)", bool(cfg.get("last_scanner_mode", False)))
         self.t_scanner.toggled.connect(lambda _b: self._schedule_live_strip())
@@ -459,7 +475,10 @@ class RenderStudioView(SmoothScrollPage):
         self.t_correction = AnimatedToggle("Authentic Human Typo Slip & Strike-Through", bool(cfg.get("last_correction", True)))
 
         for tog in (self.t_scanner, self.t_clean_date, self.t_page_nums, self.t_optics, self.t_fatigue, self.t_correction):
-            opt_card.body_layout.addWidget(tog)
+            mo_l.addWidget(tog)
+
+        self.more_opts_wrap.setVisible(False)
+        opt_card.body_layout.addWidget(self.more_opts_wrap)
 
         left_w.addWidget(opt_card)
 
@@ -551,6 +570,13 @@ class RenderStudioView(SmoothScrollPage):
         ro.setStyleSheet(f"font-family: '{MONO_FONT}', monospace; font-size: 8pt; background: transparent;")
         sl.valueChanged.connect(lambda v: (ro.setText(fmt_fn(v)), self._schedule_live_strip()))
         return sl, ro
+
+    def _toggle_more_options(self):
+        self._more_opts_open = not self._more_opts_open
+        self.more_opts_wrap.setVisible(self._more_opts_open)
+        self.more_opts_btn.setText(
+            "Hide Page & Realism Options  ^" if self._more_opts_open else "More Page & Realism Options  v"
+        )
 
     def _on_heading_mode_changed(self, mode: str):
         self._heading_pen_mode = mode

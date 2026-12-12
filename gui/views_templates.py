@@ -434,11 +434,11 @@ class BlankTemplatesView(SmoothScrollPage):
         hdr = QHBoxLayout()
         h_left = QVBoxLayout()
         h_left.setSpacing(2)
-        t = QLabel("Blank Templates & Page Order")
+        t = QLabel("Paper Templates")
         t.setObjectName("PageTitle")
         sub = QLabel(
-            "Add multiple Left & Right blank notebook photos (auto-detects spiral rings & red margin lines, "
-            "or tune visually per template) and pick how pages cycle in the final PDF."
+            "Add photos of your blank notebook pages (or generate digital ruled paper). "
+            "Use 'Inspect & Tune Margins...' to verify where writing starts and stops."
         )
         sub.setObjectName("MutedText")
         sub.setWordWrap(True)
@@ -449,7 +449,7 @@ class BlankTemplatesView(SmoothScrollPage):
         b_gen = AnimatedButton("Generate Digital Paper", "secondary")
         b_gen.clicked.connect(self._generate_digital)
         hdr.addWidget(b_gen)
-        nxt = AnimatedButton("Next: Render Studio ->", "primary")
+        nxt = AnimatedButton("Next: Create PDF ->", "primary")
         nxt.clicked.connect(lambda: self.app.show_view("render"))
         hdr.addWidget(nxt)
         lay.addLayout(hdr)
@@ -461,8 +461,8 @@ class BlankTemplatesView(SmoothScrollPage):
         left_col.setSpacing(12)
 
         self.card = CardFrame(
-            "Templates in data/blank_templates/",
-            "Select any template to preview it, visually inspect/drag writable margins, or add to a custom page order.",
+            "Your Blank Notebook Pages",
+            "Select a page to preview it or click 'Inspect & Tune Margins...' to adjust margins visually.",
             badge_text="0 TEMPLATES",
         )
 
@@ -502,8 +502,8 @@ class BlankTemplatesView(SmoothScrollPage):
         left_col.addWidget(self.card)
 
         self.seq_card = CardFrame(
-            "Multi-Page Output Sequence",
-            "Choose how Left and Right templates alternate across generated pages.",
+            "Page Turning Order",
+            "Choose how Left and Right notebook pages alternate in the final PDF.",
             badge_text="R -> L LOOP",
         )
         self.seq_pills = SegmentedPills(

@@ -27,9 +27,9 @@ THEMES = {
         "SELECTION": "#272B42",
         "BORDER": "#23263A",
         "BORDER_SOFT": "#1B1E2E",
-        "FOREGROUND": "#F2F4FA",
-        "MUTED_TEXT": "#8D93AE",
-        "COMMENT": "#5C6280",
+        "FOREGROUND": "#F4F6FC",
+        "MUTED_TEXT": "#AAB3CC",
+        "COMMENT": "#6C7494",
         "ACCENT": "#6C72FF",
         "ACCENT_HOVER": "#8086FF",
         "ACCENT_SOFT": "#222444",
@@ -80,8 +80,8 @@ THEMES = {
         "BORDER": "#44475A",
         "BORDER_SOFT": "#3A3D4E",
         "FOREGROUND": "#F8F8F2",
-        "MUTED_TEXT": "#95A0C6",
-        "COMMENT": "#6272A4",
+        "MUTED_TEXT": "#B0BADB",
+        "COMMENT": "#7484B8",
         "ACCENT": "#BD93F9",
         "ACCENT_HOVER": "#CAA8FF",
         "ACCENT_SOFT": "#393354",
@@ -131,9 +131,9 @@ THEMES = {
         "SELECTION": "#E0E4FC",
         "BORDER": "#DCE2EE",
         "BORDER_SOFT": "#EAEEF6",
-        "FOREGROUND": "#131726",
-        "MUTED_TEXT": "#64708C",
-        "COMMENT": "#8B95B0",
+        "FOREGROUND": "#0F172A",
+        "MUTED_TEXT": "#475569",
+        "COMMENT": "#64748B",
         "ACCENT": "#5B60F6",
         "ACCENT_HOVER": "#4B50E6",
         "ACCENT_SOFT": "#ECEEFE",
@@ -358,33 +358,33 @@ def build_stylesheet() -> str:
     }}
 
     QLabel#CardTitle {{
-        font-size: 11pt;
+        font-size: 11.5pt;
         font-weight: 700;
         color: {Palette.FOREGROUND};
         background: transparent;
     }}
 
     QLabel#MutedText {{
-        font-size: 9.5pt;
+        font-size: 9.8pt;
         color: {Palette.MUTED_TEXT};
         background: transparent;
     }}
 
     QLabel#AccentHeading {{
-        font-size: 9.5pt;
+        font-size: 9.8pt;
         font-weight: 700;
         color: {Palette.ACCENT};
         background: transparent;
     }}
 
     QLabel#SuccessText {{
-        font-size: 9pt;
+        font-size: 9.4pt;
         color: {Palette.GREEN};
         background: transparent;
     }}
 
     QLabel#WarnText {{
-        font-size: 9pt;
+        font-size: 9.4pt;
         color: {Palette.ORANGE};
         background: transparent;
     }}
@@ -393,9 +393,9 @@ def build_stylesheet() -> str:
         background-color: {Palette.INPUT_BG};
         border: 1px solid {Palette.BORDER};
         border-radius: 9px;
-        padding: 8px 12px;
+        padding: 9px 12px;
         font-family: "{MONO_FONT}", "Consolas";
-        font-size: 8.8pt;
+        font-size: 9.2pt;
         color: {Palette.FOREGROUND};
     }}
 
@@ -405,10 +405,10 @@ def build_stylesheet() -> str:
         color: {Palette.FOREGROUND};
         border: 1px solid {Palette.BORDER};
         border-radius: 9px;
-        padding: 7px 11px;
+        padding: 8px 11px;
         selection-background-color: {Palette.SELECTION};
         selection-color: {Palette.FOREGROUND};
-        font-size: 9.5pt;
+        font-size: 10pt;
     }}
 
     QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus {{

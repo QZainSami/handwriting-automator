@@ -28,7 +28,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 from gui.proc_runner import PreviewDaemonClient, kill_process_tree, run_command_streaming
 from gui.secret_store import load_api_key, save_api_key
 
-APP_VERSION = "2.4.0"
+APP_VERSION = "2.5.0"
 
 OPTION_B_ROOT_FILES = {
     "1_prepare_dataset.py",

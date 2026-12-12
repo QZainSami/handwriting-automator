@@ -78,6 +78,22 @@ SYMBOL_SPECS = [
     ("'", "symbols", "squote", "'"),
 ]
 
+FREEFORM_ALPHABET_ROWS = [
+    "A B C D E F G H I J K L M",
+    "N O P Q R S T U V W X Y Z",
+    "a b c d e f g h i j k l m",
+    "n o p q r s t u v w x y z",
+    "0 1 2 3 4 5 6 7 8 9",
+    "+ - = / ( ) % $ # . , ! ? : ; \" '",
+]
+
+FREEFORM_CALIBRATION_WORDS = [
+    "the and for that with this from have which there",
+    "because example system process function value data time",
+    "The quick brown fox jumps over the lazy dog.",
+    "Every student writes with a natural slant, spacing, and rhythm.",
+]
+
 TRAINING_SENTENCES = [
     "1. The quick brown fox jumps calmly over five dozen lazy sleepy dogs near 108 pine trees.",
     "2. Pack my box with five dozen liquor jugs; keen wizards verify every curve, loop & slant!",
@@ -361,8 +377,9 @@ def extract_glyphs_from_photo(
     ink_mode: str = "original",
     preview_out: Path = DEFAULT_PREVIEW_OUT,
     allow_no_fiducials: bool = False,
+    allow_freeform: bool = False,
 ) -> int:
-    """Warps photographed Page 1 calibration sheet via corner fiducials and extracts all filled glyphs."""
+    """Warps photographed Page 1 calibration sheet via corner fiducials (or falls back to Freeform Paper Mode)."""
     if not photo_path.exists():
         raise FileNotFoundError(f"Photo not found: {photo_path}")
 
@@ -375,6 +392,14 @@ def extract_glyphs_from_photo(
         M = cv2.getPerspectiveTransform(src_pts, FIDUCIAL_CENTERS)
         warped = cv2.warpPerspective(img_bgr, M, (CANON_W, CANON_H), flags=cv2.INTER_CUBIC)
         print("[Alignment] Detected 4 corner registration markers and aligned sheet cleanly.")
+    elif allow_freeform:
+        print("[Freeform Mode] No 4 corner squares detected -> extracting directly from normal paper photo (no printer needed)!")
+        return extract_glyphs_from_freeform_photo(
+            photo_path=photo_path,
+            glyph_dir=glyph_dir,
+            ink_mode=ink_mode,
+            preview_out=preview_out,
+        )
     elif allow_no_fiducials:
         print("[Warning] Could not detect all 4 corner black squares; resizing image directly (--allow_no_fiducials).")
         warped = cv2.resize(img_bgr, (CANON_W, CANON_H), interpolation=cv2.INTER_CUBIC)
@@ -466,6 +491,343 @@ def extract_glyphs_from_photo(
         print(f"[Preview] Saved glyph verification grid: {preview_out}")
 
     print(f"[Done] Extracted {len(extracted)}/{len(cells)} glyphs into {glyph_dir}")
+    return len(extracted)
+
+
+def _segment_freeform_characters(img_bgr: np.ndarray) -> list[list[tuple[int, int, int, int]]]:
+    """
+    Segments individually spaced characters written on ANY plain or lined notebook page
+    (no printed boxes or corner markers needed):
+    - Strips outer dark spiral bindings / desk borders
+    - Normalizes uneven camera lighting and removes horizontal ruled lines & vertical margin rules
+    - Clusters characters into reading-order rows and merges multi-part glyphs (i, j, !, ?, =, :, ;, ", %)
+    Returns list of rows, each row containing sorted (x1, y1, x2, y2) character boxes.
+    """
+    h, w = img_bgr.shape[:2]
+    gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY).astype(np.float32)
+
+    # Mask out ONLY genuine dark spiral bindings / desk borders on outer 16% edges
+    x_min_safe = int(w * 0.02)
+    x_max_safe = int(w * 0.98)
+    mid_band = gray[int(h * 0.20):int(h * 0.82), :]
+    paper_med = float(np.median(mid_band[:, int(w * 0.32):int(w * 0.68)]))
+    col_med = np.median(mid_band, axis=0)
+    col_p12 = np.percentile(mid_band, 12, axis=0)
+    dark_cols = (col_med < (paper_med - 35.0)) | (col_p12 < (paper_med - 52.0))
+    l_dark = np.where(dark_cols[:int(w * 0.16)])[0]
+    r_dark = np.where(dark_cols[int(w * 0.84):])[0] + int(w * 0.84)
+    if l_dark.size >= 4:
+        x_min_safe = max(x_min_safe, int(l_dark.max()) + max(6, int(w * 0.01)))
+    if r_dark.size >= 4:
+        x_max_safe = min(x_max_safe, int(r_dark.min()) - max(6, int(w * 0.01)))
+
+    sig_full = max(18.0, w * 0.025)
+    ds = 4 if min(h, w) >= 400 else 1
+    if ds > 1:
+        small_g = cv2.resize(gray, (max(32, w // ds), max(32, h // ds)), interpolation=cv2.INTER_AREA)
+        bg_small = cv2.GaussianBlur(small_g, (0, 0), sigmaX=max(4.5, sig_full / ds))
+        bg = cv2.resize(bg_small, (w, h), interpolation=cv2.INTER_LINEAR)
+    else:
+        bg = cv2.GaussianBlur(gray, (0, 0), sigmaX=sig_full)
+    bg = np.maximum(bg, 45.0)
+    norm = np.clip((gray / bg) * 250.0, 0, 255)
+    sample_view = norm[::4, ::4] if min(h, w) >= 400 else norm
+    diff = np.maximum(0.0, float(np.percentile(sample_view, 93)) - norm)
+    ink_bin = ((diff > 32.0).astype(np.uint8)) * 255
+
+    # Suppress horizontal ruled lines & long vertical margin lines while preserving pen strokes that cross them
+    horiz_k = cv2.getStructuringElement(cv2.MORPH_RECT, (max(45, w // 12), 1))
+    ruled_h = cv2.morphologyEx(ink_bin, cv2.MORPH_OPEN, horiz_k)
+    crossing_h = (ruled_h > 0) & ((np.roll(ink_bin, 3, axis=0) > 0) | (np.roll(ink_bin, -3, axis=0) > 0))
+    ruled_h[crossing_h] = 0
+    ink_bin = cv2.subtract(ink_bin, ruled_h)
+
+    vert_k = cv2.getStructuringElement(cv2.MORPH_RECT, (1, max(75, h // 8)))
+    ruled_v = cv2.morphologyEx(ink_bin, cv2.MORPH_OPEN, vert_k)
+    crossing_v = (ruled_v > 0) & ((np.roll(ink_bin, 3, axis=1) > 0) | (np.roll(ink_bin, -3, axis=1) > 0))
+    ruled_v[crossing_v] = 0
+    ink_bin = cv2.subtract(ink_bin, ruled_v)
+
+    # Clear outer edges where spiral rings / shadows sit
+    ink_bin[:, :x_min_safe] = 0
+    ink_bin[:, x_max_safe:] = 0
+    ink_bin[:int(h * 0.02), :] = 0
+    ink_bin[int(h * 0.98):, :] = 0
+
+    num_l, _labels, stats, _ = cv2.connectedComponentsWithStats((ink_bin > 0).astype(np.uint8), connectivity=8)
+    min_area = max(5, int((h * w) / 450000))
+    raw_comps = []
+    for ci in range(1, num_l):
+        cx = int(stats[ci, cv2.CC_STAT_LEFT])
+        cy = int(stats[ci, cv2.CC_STAT_TOP])
+        cw = int(stats[ci, cv2.CC_STAT_WIDTH])
+        ch = int(stats[ci, cv2.CC_STAT_HEIGHT])
+        area = int(stats[ci, cv2.CC_STAT_AREA])
+        if area < min_area or cw > int(w * 0.22) or ch > int(h * 0.16):
+            continue
+        raw_comps.append((cx, cy, cx + cw, cy + ch))
+
+    if not raw_comps:
+        return []
+
+    tall_hs = [b[3] - b[1] for b in raw_comps if (b[3] - b[1]) >= max(10, int(h * 0.008))]
+    med_h = float(np.median(tall_hs)) if tall_hs else float(np.median([b[3] - b[1] for b in raw_comps]))
+    med_h = max(14.0, med_h)
+
+    # 1. Cluster primary components into rows by vertical overlap OR center proximity
+    #    (keeps tall ascenders 'b,d,h' and descenders 'g,j,p,q,y' on the exact same row!)
+    y_tol = max(24.0, med_h * 1.15)
+    primary = [b for b in raw_comps if max(b[2] - b[0], b[3] - b[1]) >= med_h * 0.36]
+    small_parts = [b for b in raw_comps if max(b[2] - b[0], b[3] - b[1]) < med_h * 0.36]
+    if not primary:
+        primary = raw_comps
+        small_parts = []
+
+    primary.sort(key=lambda b: 0.5 * (b[1] + b[3]))
+    rows_raw: list[dict] = []
+    for box in primary:
+        cy = 0.5 * (box[1] + box[3])
+        if not rows_raw:
+            rows_raw.append({"cy": cy, "y1": box[1], "y2": box[3], "boxes": [box]})
+            continue
+        last_r = rows_raw[-1]
+        v_overlap = min(last_r["y2"], box[3]) - max(last_r["y1"], box[1])
+        same_row = (abs(cy - last_r["cy"]) <= y_tol) or (v_overlap >= max(4, int(med_h * 0.20)))
+        if same_row:
+            last_r["boxes"].append(box)
+            last_r["y1"] = min(last_r["y1"], box[1])
+            last_r["y2"] = max(last_r["y2"], box[3])
+            last_r["cy"] = float(np.median([0.5 * (b[1] + b[3]) for b in last_r["boxes"]]))
+        else:
+            rows_raw.append({"cy": cy, "y1": box[1], "y2": box[3], "boxes": [box]})
+
+    # Attach dots/small punctuation (., :, ;, ', ", i/j dots, - bar) to nearest row (or new row if symbol line)
+    for sp in small_parts:
+        scy = 0.5 * (sp[1] + sp[3])
+        best_r = min(rows_raw, key=lambda r: abs(scy - r["cy"]))
+        if abs(scy - best_r["cy"]) <= med_h * 1.45 or (best_r["y1"] - med_h * 0.55 <= scy <= best_r["y2"] + med_h * 0.55):
+            best_r["boxes"].append(sp)
+        else:
+            rows_raw.append({"cy": scy, "y1": sp[1], "y2": sp[3], "boxes": [sp]})
+
+    rows_raw.sort(key=lambda r: r["cy"])
+    # Merge any split sub-row (e.g. descender tails or punctuation sitting right against a row)
+    merged_rows_raw: list[dict] = []
+    for r in rows_raw:
+        if merged_rows_raw and (r["y1"] - merged_rows_raw[-1]["y2"]) <= max(10, int(med_h * 0.42)):
+            merged_rows_raw[-1]["boxes"].extend(r["boxes"])
+            merged_rows_raw[-1]["y1"] = min(merged_rows_raw[-1]["y1"], r["y1"])
+            merged_rows_raw[-1]["y2"] = max(merged_rows_raw[-1]["y2"], r["y2"])
+            merged_rows_raw[-1]["cy"] = float(np.median([0.5 * (b[1] + b[3]) for b in merged_rows_raw[-1]["boxes"]]))
+        else:
+            merged_rows_raw.append(r)
+    rows_raw = merged_rows_raw
+
+    # 2. Within each row, merge multi-part characters (i, j, !, ?, =, :, ;, ", %)
+    final_rows: list[list[tuple[int, int, int, int]]] = []
+    x_overlap_tol = max(3, int(med_h * 0.14))
+    quote_gap_tol = max(4, int(med_h * 0.24))
+
+    for row in rows_raw:
+        boxes = sorted(row["boxes"], key=lambda b: b[0])
+        merged: list[list[int]] = []
+        for x1, y1, x2, y2 in boxes:
+            if not merged:
+                merged.append([x1, y1, x2, y2])
+                continue
+            prev = merged[-1]
+            pw, ph = prev[2] - prev[0], prev[3] - prev[1]
+            cw, ch = x2 - x1, y2 - y1
+            x_gap = x1 - prev[2]
+
+            # Case 1: Horizontally overlapping or tightly aligned stacked parts (i, j, !, ?, =, :, ;)
+            stacked = x_gap <= x_overlap_tol and (
+                min(prev[2], x2) - max(prev[0], x1) >= -x_overlap_tol
+            ) and (min(ph, ch) < med_h * 0.72 or (abs(y1 - prev[3]) < med_h * 0.85 and x_gap < 0))
+
+            # Case 2: Double quote " (two short upper ticks very close together)
+            both_upper_ticks = (
+                ph < med_h * 0.50 and ch < med_h * 0.50
+                and pw < med_h * 0.42 and cw < med_h * 0.42
+                and 0 <= x_gap <= quote_gap_tol
+                and abs(y1 - prev[1]) <= med_h * 0.35
+            )
+
+            # Case 3: Percent % (small circle right next to diagonal slash)
+            percent_part = (
+                x_gap <= max(2, int(med_h * 0.10))
+                and (max(pw, ph) < med_h * 0.55 or max(cw, ch) < med_h * 0.55)
+                and (prev[2] - prev[0] + cw) < med_h * 1.45
+            )
+
+            if stacked or both_upper_ticks or percent_part:
+                prev[0] = min(prev[0], x1)
+                prev[1] = min(prev[1], y1)
+                prev[2] = max(prev[2], x2)
+                prev[3] = max(prev[3], y2)
+            else:
+                merged.append([x1, y1, x2, y2])
+
+        # Filter out lone stray edge specks that aren't part of a real character row
+        if len(merged) >= 2:
+            final_rows.append([(b[0], b[1], b[2], b[3]) for b in merged])
+
+    return final_rows
+
+
+def extract_glyphs_from_freeform_photo(
+    photo_path: Path,
+    glyph_dir: Path = DEFAULT_GLYPH_DIR,
+    ink_mode: str = "original",
+    preview_out: Optional[Path] = DEFAULT_PREVIEW_OUT,
+) -> int:
+    """
+    Extracts personal handwriting glyphs (A-Z, a-z, 0-9, and optional 17 symbols) directly from a
+    normal plain or lined notebook page photo — NO printer and NO 4 corner squares required!
+    Uses row-aware alignment when the user follows the 5- or 6-line on-screen writing guide,
+    falling back to sequential reading order otherwise, and saves per-glyph baseline metrics.
+    """
+    import json
+
+    photo_path = Path(photo_path)
+    glyph_dir = Path(glyph_dir)
+    if not photo_path.exists():
+        raise FileNotFoundError(f"Photo not found: {photo_path}")
+
+    img_bgr = _load_bgr_image(photo_path, max_dim=0)
+    if img_bgr is None:
+        raise ValueError(f"Could not read image: {photo_path}")
+
+    h, w = img_bgr.shape[:2]
+    rows = _segment_freeform_characters(img_bgr)
+    total_found = sum(len(r) for r in rows)
+    if total_found < 10:
+        raise ValueError(
+            f"Only detected {total_found} character(s) in '{photo_path.name}'. "
+            "Write A-Z, a-z, 0-9 clearly on plain or lined paper with small finger-spaces between letters and take a sharp overhead photo."
+        )
+
+    for sub in ("upper", "lower", "digits", "symbols"):
+        (glyph_dir / sub).mkdir(parents=True, exist_ok=True)
+
+    cells = build_calibration_cells()
+    row_slices = [
+        cells[0:13],   # A..M
+        cells[13:26],  # N..Z
+        cells[26:39],  # a..m
+        cells[39:52],  # n..z
+        cells[52:62],  # 0..9
+        cells[62:79],  # + - = / ( ) % $ # . , ! ? : ; " '
+    ]
+
+    # Decide between row-aware mapping (prevents 1 typo in row 1 from shifting rows 2-6!) vs sequential
+    use_row_aware = False
+    if len(rows) in (5, 6):
+        checks = [
+            abs(len(rows[i]) - len(row_slices[i])) <= 3
+            for i in range(len(rows))
+        ]
+        if sum(checks) >= len(rows) - 1:
+            use_row_aware = True
+
+    pairs: list[tuple[tuple[int, int, int, int], tuple[str, str, str, str], float]] = []
+    descender_chars = {"g", "j", "p", "q", "y", ","}
+
+    if use_row_aware:
+        print(f"[Freeform Mode] Detected {len(rows)} aligned rows ({total_found} characters) -> using row-aware mapping.")
+        for r_idx, r_boxes in enumerate(rows):
+            target_cells = row_slices[r_idx]
+            # Estimate row baseline from bottom edge of non-descender items
+            non_desc_ys = [
+                r_boxes[i][3]
+                for i in range(min(len(r_boxes), len(target_cells)))
+                if target_cells[i][0] not in descender_chars and (r_boxes[i][3] - r_boxes[i][1]) >= 10
+            ]
+            row_base_y = float(np.median(non_desc_ys)) if non_desc_ys else float(np.median([b[3] for b in r_boxes]))
+            for box, cell in zip(r_boxes, target_cells):
+                pairs.append((box, cell, row_base_y))
+    else:
+        print(f"[Freeform Mode] Detected {total_found} characters across {len(rows)} row(s) -> using reading-order mapping.")
+        flat_items = []
+        for r_boxes in rows:
+            row_base_y = float(np.percentile([b[3] for b in r_boxes], 65))
+            for box in r_boxes:
+                flat_items.append((box, row_base_y))
+        for (box, row_base_y), cell in zip(flat_items, cells):
+            pairs.append((box, cell, row_base_y))
+
+    metrics_p = glyph_dir / "glyph_metrics.json"
+    glyph_metrics: dict = {}
+    if metrics_p.exists():
+        try:
+            old_m = json.loads(metrics_p.read_text(encoding="utf-8"))
+            if isinstance(old_m, dict):
+                glyph_metrics = old_m
+        except Exception:
+            glyph_metrics = {}
+
+    extracted = []
+    pad = 8
+    for (x1, y1, x2, y2), (_disp, sub, stem, tag), row_base_y in pairs:
+        cx1, cy1 = max(0, x1 - pad), max(0, y1 - pad)
+        cx2, cy2 = min(w, x2 + pad), min(h, y2 + pad)
+        crop = img_bgr[cy1:cy2, cx1:cx2]
+        glyph, bbox = _cell_to_rgba(crop, ink_mode=ink_mode, return_bbox=True)
+        if glyph is not None:
+            out_path = glyph_dir / sub / f"{stem}.png"
+            glyph.save(str(out_path))
+            extracted.append((tag, glyph))
+            if bbox is not None:
+                gx1, gy1, gx2, gy2 = bbox
+                ink_h = max(1, gy2 - gy1)
+                ink_w = max(1, gx2 - gx1)
+                rel_base = (row_base_y - float(cy1)) - float(gy1)
+                base_ratio = rel_base / float(ink_h)
+                if 0.22 <= base_ratio <= 1.45:
+                    glyph_metrics[f"{sub}/{stem}"] = {
+                        "baseline_ratio": round(float(base_ratio), 4),
+                        "ink_h": int(ink_h),
+                        "ink_w": int(ink_w),
+                    }
+
+    if glyph_metrics:
+        metrics_p.write_text(json.dumps(glyph_metrics, indent=2), encoding="utf-8")
+
+    sym_dir = glyph_dir / "symbols"
+    if (sym_dir / "dot.png").exists():
+        shutil.copy2(str(sym_dir / "dot.png"), str(sym_dir / "bullet.png"))
+    if (sym_dir / "minus.png").exists():
+        shutil.copy2(str(sym_dir / "minus.png"), str(sym_dir / "dash.png"))
+        shutil.copy2(str(sym_dir / "minus.png"), str(sym_dir / "hyphen.png"))
+    if (sym_dir / "lparen.png").exists():
+        shutil.copy2(str(sym_dir / "lparen.png"), str(sym_dir / "bracket_l.png"))
+    if (sym_dir / "rparen.png").exists():
+        shutil.copy2(str(sym_dir / "rparen.png"), str(sym_dir / "bracket_r.png"))
+
+    if extracted and preview_out is not None:
+        preview_out.parent.mkdir(parents=True, exist_ok=True)
+        cw_p, ch_p = 130, 120
+        cols = 10
+        p_rows = (len(extracted) + cols - 1) // cols
+        sheet = np.full((p_rows * ch_p, cols * cw_p, 3), 248, dtype=np.uint8)
+        for i, (tag, g_img) in enumerate(extracted):
+            r_idx, c_idx = i // cols, i % cols
+            x0, y0 = c_idx * cw_p, r_idx * ch_p
+            arr = cv2.cvtColor(np.array(g_img), cv2.COLOR_RGBA2BGRA)
+            gh, gw = arr.shape[:2]
+            sc = min(1.0, 72.0 / max(1, gh), 96.0 / max(1, gw))
+            nw, nh = max(1, int(gw * sc)), max(1, int(gh * sc))
+            res = cv2.resize(arr, (nw, nh))
+            a = res[:, :, 3:4] / 255.0
+            px = x0 + (cw_p - nw) // 2
+            py = y0 + 26 + (80 - nh) // 2
+            sheet[py:py + nh, px:px + nw] = (sheet[py:py + nh, px:px + nw] * (1.0 - a) + res[:, :, :3] * a).astype(np.uint8)
+            cv2.putText(sheet, str(tag), (x0 + 6, y0 + 18), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (40, 40, 40), 1)
+            cv2.rectangle(sheet, (x0, y0), (x0 + cw_p - 1, y0 + ch_p - 1), (215, 215, 215), 1)
+        cv2.imwrite(str(preview_out), sheet)
+        print(f"[Preview] Saved glyph verification grid: {preview_out}")
+
+    print(f"[Done] Freeform Paper Mode extracted {len(extracted)}/{len(cells)} glyphs into {glyph_dir}")
     return len(extracted)
 
 
@@ -750,6 +1112,9 @@ def harvest_samples_from_work(
 
     slant_samples = []
     gap_ratio_samples = []
+    letter_gap_ratios = []
+    baseline_drift_samples = []
+    comp_height_samples = []
     char_added = 0
     char_counts: dict[str, int] = {}
     for sub in ("upper", "lower", "digits"):
@@ -814,13 +1179,44 @@ def harvest_samples_from_work(
         all_boxes = [b for ln in lines for b in ln["boxes"]]
         med_bh = max(14.0, float(np.median([b[3] for b in all_boxes])))
 
-        # Measure horizontal word gaps -> authentic word spacing multiplier
+        # Measure horizontal word gaps, organic baseline drift & intra-word letter tightness
         for ln in lines:
             bs = ln["boxes"]
             for i in range(1, len(bs)):
                 gap = bs[i][0] - (bs[i - 1][0] + bs[i - 1][2])
                 if 0.15 * med_bh <= gap <= 2.4 * med_bh:
                     gap_ratio_samples.append(gap / med_bh)
+            if len(bs) >= 4:
+                xs_b = np.array([b[0] + b[2] * 0.5 for b in bs], dtype=np.float32)
+                ys_b = np.array([b[1] + b[3] for b in bs], dtype=np.float32)
+                try:
+                    slope_l, intercept_l = np.polyfit(xs_b, ys_b, 1)
+                    resid = ys_b - (slope_l * xs_b + intercept_l)
+                    drift_norm = float(np.std(resid)) / max(12.0, med_bh)
+                    if 0.005 <= drift_norm <= 0.18:
+                        baseline_drift_samples.append(drift_norm)
+                except Exception:
+                    pass
+            # Measure inter-character spacing tightness inside each word box
+            for bx, by, bw, bh in bs[:12]:
+                w_roi = ink_bin[by:by + bh, bx:bx + bw]
+                if w_roi.size == 0 or bw < 24:
+                    continue
+                nl_w, _lw, st_w, _ = cv2.connectedComponentsWithStats((w_roi > 0).astype(np.uint8), connectivity=8)
+                sub_xs = []
+                for wi in range(1, nl_w):
+                    wa = int(st_w[wi, cv2.CC_STAT_AREA])
+                    wh_i = int(st_w[wi, cv2.CC_STAT_HEIGHT])
+                    if wa >= 16 and wh_i >= max(8, int(med_bh * 0.25)):
+                        wl_i = int(st_w[wi, cv2.CC_STAT_LEFT])
+                        ww_i = int(st_w[wi, cv2.CC_STAT_WIDTH])
+                        sub_xs.append((wl_i, wl_i + ww_i))
+                if len(sub_xs) >= 2:
+                    sub_xs.sort(key=lambda t: t[0])
+                    for si in range(1, len(sub_xs)):
+                        cg = sub_xs[si][0] - sub_xs[si - 1][1]
+                        if -0.08 * med_bh <= cg <= 0.28 * med_bh:
+                            letter_gap_ratios.append(cg / med_bh)
 
         # Inspect connected components on clean ink mask -> slant + batch isolated char matching
         num_l, _lbl, stats, _ = cv2.connectedComponentsWithStats((ink_bin > 0).astype(np.uint8), connectivity=8)
@@ -845,6 +1241,7 @@ def harvest_samples_from_work(
             density = area / float(max(1, cw * ch))
             if density < 0.04 or density > 0.92:
                 continue
+            comp_height_samples.append(ch)
             comp_roi = (ink_bin[cy:cy + ch, cx:cx + cw] > 0).astype(np.float32)
 
             # Estimate vertical stroke slant on tall components
@@ -968,19 +1365,38 @@ def harvest_samples_from_work(
 
     manifest_p.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
 
-    # Compute calm, bounded handwriting rhythm metrics from real samples
-    med_slant = float(np.clip(np.median(slant_samples), -4.5, 4.5)) if slant_samples else 0.0
+    # Compute calm, bounded handwriting rhythm metrics from real samples (100% offline)
+    med_slant = float(np.clip(np.median(slant_samples), -5.5, 5.5)) if slant_samples else 0.0
     if gap_ratio_samples:
         med_gap = float(np.median(gap_ratio_samples))
         spacing_mult = float(np.clip(med_gap / 0.58, 0.82, 1.25))
     else:
         spacing_mult = 1.0
+    if letter_gap_ratios:
+        med_lg = float(np.median(letter_gap_ratios))
+        # Typical print/semi-cursive internal gap is ~0.07 * line_h
+        letter_tightness = float(np.clip(1.0 + (med_lg - 0.07) * 2.4, 0.78, 1.24))
+    else:
+        letter_tightness = 1.0
+    if baseline_drift_samples:
+        baseline_drift_px = float(np.clip(float(np.median(baseline_drift_samples)) * 36.0, 0.6, 2.8))
+    else:
+        baseline_drift_px = 1.25
+    if len(comp_height_samples) >= 15:
+        p50_h = float(np.percentile(comp_height_samples, 50))
+        p88_h = float(np.percentile(comp_height_samples, 88))
+        x_height_ratio = float(np.clip(p50_h / max(12.0, p88_h), 0.56, 0.76))
+    else:
+        x_height_ratio = 0.66
 
     profile = {
         "pages_analyzed": len(page_images),
         "pdfs_count": len(pdf_files),
         "slant_deg": round(med_slant, 2),
         "word_spacing_mult": round(spacing_mult, 3),
+        "letter_tightness_mult": round(letter_tightness, 3),
+        "baseline_drift_px": round(baseline_drift_px, 2),
+        "x_height_ratio": round(x_height_ratio, 3),
         "char_variants_total": int(sum(char_counts.values())),
         "char_variants_added": int(char_added),
         "words_added": int(words_added),
@@ -989,7 +1405,7 @@ def harvest_samples_from_work(
     print(
         f"[Option A Harvester] Analyzed {profile['pages_analyzed']} page(s) ({profile['pdfs_count']} PDF) -> "
         f"Slant {profile['slant_deg']:+.1f} deg | Spacing {profile['word_spacing_mult']:.2f}x | "
-        f"+{char_added} letter variant(s), +{words_added} word(s)."
+        f"Tightness {profile['letter_tightness_mult']:.2f}x | +{char_added} letter variant(s), +{words_added} word(s)."
     )
     return profile
 
@@ -1001,7 +1417,11 @@ def main():
     parser.add_argument("--sheet_out", type=str, default=str(DEFAULT_SHEET_OUT),
                         help="Output path for calibration sheet PDF")
     parser.add_argument("--extract", type=str, default=None,
-                        help="Path to filled Page 1 calibration sheet photo (.jpg/.png) to extract glyphs")
+                        help="Path to filled calibration sheet or freeform paper photo (.jpg/.png) to extract glyphs")
+    parser.add_argument("--extract_freeform", type=str, default=None,
+                        help="Directly extract A-Z, a-z, 0-9, symbols from a normal notebook/plain paper photo (no printer)")
+    parser.add_argument("--auto_freeform", action="store_true",
+                        help="Automatically fall back to Freeform Paper Mode if 4 corner squares are not found")
     parser.add_argument("--extract_page2", type=str, default=None,
                         help="Path to handwritten Page 2 sentences/paragraphs photo to auto-extract whole words")
     parser.add_argument("--page2_text", type=str, default="",
@@ -1018,7 +1438,7 @@ def main():
                         help="Force grid slicing even if 4 corner squares are missing (pre-cropped sheets only)")
     args = parser.parse_args()
 
-    if not args.create_sheet and not args.extract and not args.extract_page2 and not args.harvest_work and not args.clear_work_variants:
+    if not args.create_sheet and not args.extract and not args.extract_freeform and not args.extract_page2 and not args.harvest_work and not args.clear_work_variants:
         parser.print_help()
         return
 
@@ -1028,12 +1448,20 @@ def main():
     if args.clear_work_variants:
         clear_harvested_work_samples(Path(args.glyph_dir))
 
+    if args.extract_freeform:
+        extract_glyphs_from_freeform_photo(
+            Path(args.extract_freeform),
+            Path(args.glyph_dir),
+            ink_mode=args.ink,
+        )
+
     if args.extract:
         extract_glyphs_from_photo(
             Path(args.extract),
             Path(args.glyph_dir),
             ink_mode=args.ink,
             allow_no_fiducials=args.allow_no_fiducials,
+            allow_freeform=args.auto_freeform,
         )
 
     if args.extract_page2:

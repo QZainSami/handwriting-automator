@@ -59,11 +59,11 @@ class HandwritingAutomatorWindow(QMainWindow):
         self._sidebar_visible = True
         self._view_keys: list[str] = ["setup", "collect", "templates", "render", "settings"]
         self._view_titles = {
-            "setup": "Dashboard & Engine Setup",
-            "collect": "Handwriting & Custom Variations",
-            "templates": "Blank Templates & Page Order",
-            "render": "Render Studio",
-            "settings": "Settings, Themes & Disk Usage",
+            "setup": "Step 1 · Engine Setup",
+            "collect": "Step 2 · My Handwriting",
+            "templates": "Step 3 · Paper Templates",
+            "render": "Step 4 · Create Handwritten PDF",
+            "settings": "Settings & Storage",
         }
         self._views: dict[str, QWidget] = {}
 
@@ -214,10 +214,10 @@ class HandwritingAutomatorWindow(QMainWindow):
         sb_l.addWidget(brand)
 
         nav_items = [
-            ("setup", "Engine Setup", "", "zap"),
-            ("collect", "Handwriting & PDFs", "", "pen"),
-            ("templates", "Blank Templates", "", "layers"),
-            ("render", "Render Studio", "", "file"),
+            ("setup", "1. Engine Setup", "", "zap"),
+            ("collect", "2. My Handwriting", "", "pen"),
+            ("templates", "3. Paper Templates", "", "layers"),
+            ("render", "4. Create PDF", "", "file"),
             ("settings", "Settings", "", "settings"),
         ]
         self.nav_rail = SlidingNavRail(nav_items, sidebar_inner)

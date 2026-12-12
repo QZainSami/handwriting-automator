@@ -320,3 +320,130 @@ def apply_ballpoint_micro_physics(word_img: Image.Image, ink_rgb: tuple = (32, 7
         arr[:, :, 3] = np.clip(arr[:, :, 3].astype(float) + pool_overlay[:, :, 3].astype(float) * 0.25, 0, 255).astype(np.uint8)
 
     return Image.fromarray(arr)
+
+
+def apply_elastic_micro_warp(img: Image.Image, strength: float = 1.0) -> Image.Image:
+    """
+    Applies a subtle, smooth 2D low-frequency elastic displacement field (cv2.remap)
+    to a glyph so repeated letters never share identical pixel geometry while staying crisp.
+    """
+    if img is None or strength <= 0.0:
+        return img
+    arr = np.array(img.convert("RGBA"))
+    h, w = arr.shape[:2]
+    if h < 10 or w < 6:
+        return img
+
+    pad = 2
+    padded = cv2.copyMakeBorder(arr, pad, pad, pad, pad, cv2.BORDER_CONSTANT, value=(0, 0, 0, 0))
+    ph, pw = padded.shape[:2]
+
+    amp = min(2.2, max(0.45, (min(h, w) * 0.032) * float(strength)))
+    ax = random.uniform(-amp, amp)
+    ay = random.uniform(-amp * 0.78, amp * 0.78)
+    phi_x = random.uniform(0.0, 2.0 * math.pi)
+    phi_y = random.uniform(0.0, 2.0 * math.pi)
+    freq_x = random.uniform(0.65, 1.25)
+    freq_y = random.uniform(0.65, 1.25)
+
+    yy, xx = np.mgrid[0:ph, 0:pw].astype(np.float32)
+    dx = ax * np.sin((2.0 * math.pi * freq_y * yy / max(8.0, float(ph))) + phi_y)
+    dy = ay * np.sin((2.0 * math.pi * freq_x * xx / max(8.0, float(pw))) + phi_x)
+    map_x = (xx + dx).astype(np.float32)
+    map_y = (yy + dy).astype(np.float32)
+
+    warped = cv2.remap(
+        padded,
+        map_x,
+        map_y,
+        interpolation=cv2.INTER_LINEAR,
+        borderMode=cv2.BORDER_CONSTANT,
+        borderValue=(0, 0, 0, 0),
+    )
+    coords = cv2.findNonZero((warped[:, :, 3] > 20).astype(np.uint8))
+    if coords is None:
+        return img
+    bx, by, bw, bh = cv2.boundingRect(coords)
+    x1, y1 = max(0, bx - 1), max(0, by - 1)
+    x2, y2 = min(pw, bx + bw + 1), min(ph, by + bh + 1)
+    return Image.fromarray(warped[y1:y2, x1:x2], mode="RGBA")
+
+
+def apply_slant_shear(img: Image.Image, slant_deg: float) -> Image.Image:
+    """
+    Applies true horizontal affine slant shear anchored to the glyph's bottom baseline
+    so slanted letters lean naturally forward/backward without lifting off the ruled line.
+    Positive slant_deg leans tops right (natural right-handed forward slant).
+    """
+    if img is None or abs(slant_deg) < 0.15:
+        return img
+    clamped = float(np.clip(slant_deg, -14.0, 14.0))
+    arr = np.array(img.convert("RGBA"))
+    h, w = arr.shape[:2]
+    if h < 4 or w < 2:
+        return img
+
+    k = math.tan(math.radians(clamped))
+    extra_w = int(math.ceil(abs(k) * h))
+    new_w = max(w + 2, w + extra_w + 2)
+    shift_x = (extra_w + 1) if k < 0 else 1.0
+    # x' = x + k * (h - 1 - y) + shift_x  ->  x' = x - k * y + (k * (h - 1) + shift_x)
+    tx = shift_x + (k * (h - 1) if k > 0 else 0.0)
+    M = np.array([[1.0, -k, tx], [0.0, 1.0, 0.0]], dtype=np.float32)
+    sheared = cv2.warpAffine(
+        arr,
+        M,
+        (new_w, h),
+        flags=cv2.INTER_LINEAR,
+        borderMode=cv2.BORDER_CONSTANT,
+        borderValue=(0, 0, 0, 0),
+    )
+    coords = cv2.findNonZero((sheared[:, :, 3] > 18).astype(np.uint8))
+    if coords is None:
+        return img
+    bx, by, bw, bh = cv2.boundingRect(coords)
+    x1, y1 = max(0, bx - 1), max(0, by)
+    x2, y2 = min(new_w, bx + bw + 1), min(h, by + bh)
+    return Image.fromarray(sheared[y1:y2, x1:x2], mode="RGBA")
+
+
+def apply_pen_pressure_modulation(img: Image.Image) -> Image.Image:
+    """
+    Modulates ballpoint pen pressure smoothly across each glyph (subtle stroke-weight
+    and ink-density variation so consecutive letters feel hand-pressed, not stamped).
+    """
+    if img is None:
+        return img
+    arr = np.array(img.convert("RGBA"))
+    h, w = arr.shape[:2]
+    if h < 8 or w < 4:
+        return img
+    alpha = arr[:, :, 3].astype(np.float32)
+    if not np.any(alpha > 30):
+        return img
+
+    # Smooth organic horizontal pressure wave (slight start/end taper or mid-stroke press)
+    phase = random.uniform(0.0, 2.0 * math.pi)
+    xs = np.linspace(0.0, math.pi, w, dtype=np.float32)
+    wave_x = 1.0 + random.uniform(0.04, 0.11) * np.sin(xs + phase)
+    # Subtle stroke-thickness micro-variation on medium/large glyphs
+    if h >= 24 and w >= 12:
+        r_roll = random.random()
+        k3 = np.ones((2, 2), np.uint8)
+        if r_roll < 0.28:
+            thick = cv2.dilate(arr[:, :, 3], k3, iterations=1).astype(np.float32)
+            alpha = alpha * 0.80 + thick * 0.20
+        elif r_roll < 0.52:
+            thin = cv2.erode(arr[:, :, 3], k3, iterations=1).astype(np.float32)
+            alpha = alpha * 0.82 + thin * 0.18
+
+    alpha = np.clip(alpha * wave_x[None, :], 0.0, 255.0)
+    rgb = arr[:, :, :3].astype(np.float32)
+    # Stronger pressure slightly deepens ink luminance
+    lum_scale = np.clip(1.0 - (wave_x - 1.0) * 0.45, 0.91, 1.07)
+    rgb = np.clip(rgb * lum_scale[None, :, None], 0.0, 255.0)
+
+    out = arr.copy()
+    out[:, :, :3] = rgb.astype(np.uint8)
+    out[:, :, 3] = alpha.astype(np.uint8)
+    return Image.fromarray(out, mode="RGBA")
